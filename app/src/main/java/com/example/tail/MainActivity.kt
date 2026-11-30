@@ -8,7 +8,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
-import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
@@ -162,6 +161,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Keep Compose's inset state in lock-step with the platform (see
+        // installComposeInsetsForwarder) — installed once, for the life of
+        // the Activity. Must run after enableEdgeToEdge so our listener is
+        // the outermost one on the decor view.
+        installComposeInsetsForwarder()
 
         // Launcher role: system back at the root of the home task must NOT
         // finish the home activity — Android would instantly relaunch it
@@ -282,60 +286,121 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * ROOT FIX for the "drift after visiting the map" bug (2026-11-25).
+     * ROOT FIX for the "grid shifted left/up after visiting the map" bug
+     * (2026-11-26; supersedes two earlier incomplete patches).
      *
-     * Hard evidence from the drifted state: the platform window was perfect
-     * (frame [0,0][1080,2316], insetsChanged=false) and so was the
-     * ComposeView, yet the Scaffold content was laid out at [0,206][1038,…]
-     * — i.e. padded with the LANDSCAPE insets (top 206, right 42) while the
-     * phone was in portrait. So the stale data lived inside Compose:
-     * `WindowInsetsHolder` keeps the last insets handed to the ComposeView.
-     * MapScreen rotates to landscape + hides the bars; because the manifest
-     * handles rotation via configChanges (no Activity recreation), flipping
-     * back to portrait re-lays-out the views but never re-dispatches a NEW
-     * insets object into the ComposeView, so Compose kept the landscape
-     * snapshot forever (it even survived the grid subtree being recreated
-     * by a HOME press). requestApplyInsets() re-sends the same settled state,
-     * so a plain re-show of the bars never fixed it.
+     * Hard evidence from a real drifted state: the platform window and the
+     * ComposeView were both perfect, but the grid content was padded with
+     * LANDSCAPE-shaped insets (top 206, right 42) on a PORTRAIT screen.
      *
-     * Fix: whenever the configuration changes (rotation) — and whenever the
-     * window regains focus (returning from the immersive map) — build fresh
-     * insets from the window's CURRENT stable-inset state and dispatch them
-     * straight into the ComposeView, forcing Compose to re-read real values.
+     * The actual race (why the earlier one-shot re-dispatches lost):
+     *  1. MapScreen.onDispose asks system_server to show the bars + go
+     *     portrait. Both are ASYNC.
+     *  2. onConfigurationChanged fires and we re-read insets — but the bars
+     *     are still mid-animation, so getRootWindowInsets() reports the
+     *     system bars as HIDDEN (statusBars = 0). Compose caches THAT.
+     *  3. The bars finish appearing. The platform dispatches a NEW insets
+     *     event to the DecorView — but nothing forwards it into the
+     *     ComposeView, so Compose never sees the final values.
+     * Result: the grid stays laid out for the stale/hidden-bar geometry.
+     *
+     * Fix: a PERSISTENT insets listener on the decor view that forwards
+     * EVERY platform insets event into the Compose host. Step 3 is no longer
+     * droppable: the late "bars finished appearing" dispatch is delivered to
+     * Compose like any other, so the layout always converges on the truth.
      */
-    private fun redispatchFreshInsetsToCompose() {
+    private fun installComposeInsetsForwarder() {
         val decor = window?.decorView ?: return
-        val root = decor.findViewById<ViewGroup>(android.R.id.content) ?: return
-        // Current, orientation-correct system-bar insets for THIS window.
-        val fresh = ViewCompat.getRootWindowInsets(decor) ?: WindowInsetsCompat.CONSUMED
-        // Hand them to every Compose host under the content view so each
-        // WindowInsetsHolder re-reads instead of keeping its old snapshot.
-        fun dispatch(v: View) {
-            if (v is androidx.compose.ui.platform.AbstractComposeView) {
-                ViewCompat.dispatchApplyWindowInsets(v, fresh)
-            }
-            if (v is ViewGroup) for (i in 0 until v.childCount) dispatch(v.getChildAt(i))
+        ViewCompat.setOnApplyWindowInsetsListener(decor) { v, insets ->
+            // Let the platform do its normal thing first (fitsSystemWindows
+            // handlers, etc.), then mirror the SAME insets object into every
+            // Compose host so WindowInsetsHolder tracks the real values.
+            val applied = v.onApplyWindowInsets(insets.toWindowInsets())
+            val compat = WindowInsetsCompat.toWindowInsetsCompat(applied, v)
+            forwardInsetsToCompose(v as ViewGroup, compat)
+            compat
         }
-        dispatch(root)
-        // Follow with a platform re-apply so the ViewRootImpl also re-sends
-        // (harmless when the state is unchanged; authoritative when not).
-        ViewCompat.requestApplyInsets(decor)
+    }
+
+    /** Recursively hand [insets] to every Compose host under [v]. */
+    private fun forwardInsetsToCompose(v: ViewGroup, insets: WindowInsetsCompat) {
+        for (i in 0 until v.childCount) {
+            val c = v.getChildAt(i)
+            if (c is androidx.compose.ui.platform.AbstractComposeView) {
+                ViewCompat.dispatchApplyWindowInsets(c, insets)
+            }
+            if (c is ViewGroup) forwardInsetsToCompose(c, insets)
+        }
+    }
+
+    /** Nudge: ask the platform for a fresh insets dispatch (see listener). */
+    private fun requestFreshInsets() {
+        window?.decorView?.let { ViewCompat.requestApplyInsets(it) }
+    }
+
+    /** Runnable for the post-rotation insets watchdog (see [scheduleInsetsWatchdog]). */
+    private var insetsWatchdog: Runnable? = null
+
+    /**
+     * DETERMINISTIC backstop for a frozen WindowInsetsHolder.
+     *
+     * Compose's InsetsListener ignores every plain onApplyWindowInsets while
+     * `runningAnimation` is true, and only commits the final value from onEnd
+     * when `animation.durationMillis > 0`. If a system-bar animation is
+     * CANCELLED (rotation landing mid-flight), the holder stays frozen on its
+     * last landscape frame (the "grid shifted left / pushed up" bug) until the
+     * app restarts — the platform insets themselves are always correct.
+     *
+     * We cannot read the holder's private animation flag from outside, and any
+     * layout-based heuristic risks false positives (flickering the status bar
+     * on every rotation would be worse than the bug). So instead of DETECTING
+     * the frozen state we make the commit UNCONDITIONAL and side-effect-free:
+     * after the rotation has settled, run ONE `show()` on bars that are already
+     * visible. The platform treats that as a zero-length-to-full animation that
+     * still delivers onPrepare→onStart→onEnd with durationMillis > 0, which is
+     * exactly the path InsetsListener.onEnd uses to commit `savedInsets` — the
+     * real, current portrait values — into the holder. Nothing visibly changes
+     * (the bars were already shown), so it is safe to run every time.
+     */
+    private fun scheduleInsetsWatchdog() {
+        val decor = window?.decorView ?: return
+        insetsWatchdog?.let { decor.removeCallbacks(it) }
+        val check = Runnable {
+            val w = window ?: return@Runnable
+            val ctl = androidx.core.view.WindowInsetsControllerCompat(w, decor)
+            // Re-assert "bars visible". For an already-visible bar this is the
+            // commit trigger described above; if a bar was genuinely still
+            // hidden it simply shows it, which is also what we want.
+            ctl.show(WindowInsetsCompat.Type.systemBars())
+            // Let the (possibly full-length) animation finish, then ask for one
+            // more plain dispatch so the forwarder mirrors the settled truth.
+            decor.postDelayed({ requestFreshInsets() }, 700)
+        }
+        insetsWatchdog = check
+        // Run after the rotation AND the re-ordered bar show have settled.
+        decor.postDelayed(check, 1200L)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        // Rotation is handled here (manifest configChanges), so this is the
-        // moment the old orientation's insets become wrong. Re-dispatch on
-        // the next frame, after the views have been re-laid-out.
-        window?.decorView?.post { redispatchFreshInsetsToCompose() }
+        // Rotation is handled here (manifest configChanges). Ask for a fresh
+        // dispatch now AND once more after the bar animation settles, so the
+        // forwarder receives a final, settled event regardless of timing.
+        requestFreshInsets()
+        window?.decorView?.postDelayed({ requestFreshInsets() }, 400)
+        window?.decorView?.postDelayed({ requestFreshInsets() }, 1000)
+        scheduleInsetsWatchdog()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             // Covers the return trip from the immersive map screen even when
-            // the orientation ends up the same as before it was opened.
-            window?.decorView?.post { redispatchFreshInsetsToCompose() }
+            // the orientation ends up the same as before it was opened. The
+            // persistent forwarder delivers the resulting insets to Compose.
+            requestFreshInsets()
+            window?.decorView?.postDelayed({ requestFreshInsets() }, 400)
+            scheduleInsetsWatchdog()
         }
     }
 

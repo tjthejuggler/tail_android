@@ -890,23 +890,29 @@ fun HabitGridScreen(
 
     // The world-map screen hides the system bars (immersive) and rotates to
     // landscape; make sure the bars are visible again whenever this screen
-    // is (re)entered. Deferred one frame so it lands after MapScreen's
-    // dispose (bar show → orientation restore). Idempotent when already shown.
-    // NOTE: the stale-landscape-insets layout drift that used to be patched
-    // here is fixed at the ROOT in MainActivity (redispatchFreshInsetsToCompose):
-    // the window frame was always correct, the frozen values lived inside
-    // Compose's WindowInsetsHolder, so re-showing bars here never helped.
+    // is (re)entered. Idempotent when already shown.
+    //
+    // TIMING IS DELIBERATE (see MapScreen.onDispose for the full root-cause
+    // note): the bar re-appearance is a WindowInsets ANIMATION, and Compose's
+    // WindowInsetsHolder DROPS the final value if that animation is cancelled
+    // by the rotation landing mid-flight — which froze the grid on landscape
+    // insets (the "shifted left / pushed up" bug). Re-showing one frame after
+    // the grid composes restarted the animation BEFORE portrait had landed.
+    // Wait for the same settle window MapScreen uses, so the bar animation
+    // only ever runs in a stable portrait layout and completes cleanly.
     DisposableEffect(Unit) {
         val window = activity?.window
         val insetsController = window?.let {
             androidx.core.view.WindowInsetsControllerCompat(it, it.decorView)
         }
-        window?.decorView?.post {
+        val decor = window?.decorView
+        val showBars = Runnable {
             insetsController?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
             insetsController?.systemBarsBehavior =
                 androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
         }
-        onDispose { }
+        decor?.postDelayed(showBars, 400L)
+        onDispose { decor?.removeCallbacks(showBars) }
     }
 
     // Schedule timeline refresh counter — bumped when the timestamp editor

@@ -231,18 +231,35 @@ fun MapScreen(
         insetsController?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
 
         onDispose {
-            // Restore system bars FIRST: they must already be visible when
-            // the rotation back to portrait lands, or the window can keep
-            // its stale landscape frame with zero status-bar insets — the
-            // grid then lays out shifted left/up after returning (2026-11-23
-            // drift bug). Doing the orientation flip first raced the frame
-            // recomputation against the bar re-show.
-            insetsController?.show(WindowInsetsCompat.Type.systemBars())
+            // ORDER MATTERS — and it is the OPPOSITE of what looks natural.
+            //
+            // ROOT CAUSE of the recurring "grid shifted left / pushed up
+            // after the map" bug (2026-11-23 → 2026-11-26): the system-bar
+            // re-appearance is a WindowInsetsANIMATION. Compose's
+            // WindowInsetsHolder ignores every plain onApplyWindowInsets while
+            // that animation is running (runningAnimation) and only commits
+            // the final value from onEnd — which it does ONLY when
+            // animation.durationMillis > 0. Showing the bars and rotating in
+            // the same frame started the bar animation in LANDSCAPE and then
+            // CANCELLED it with the rotation: onEnd arrived with duration 0,
+            // the final portrait insets were discarded, and Compose was left
+            // frozen on its last landscape onProgress frame (top=206,
+            // right=42 in a portrait window) until the app restarted.
+            //
+            // So: rotate FIRST, let the portrait layout fully land, and only
+            // THEN start the bar animation — entirely in portrait, where it
+            // runs to completion and Compose commits the real values.
             insetsController?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
-            // Restore whatever orientation policy was in effect before we entered.
             if (activity != null && previousOrientation != null) {
                 activity.requestedOrientation = previousOrientation
             }
+            // Wait for the rotation to settle (configuration change + relayout)
+            // before re-showing the bars. A frame callback alone fires before the
+            // rotation has landed, so use a short settle delay; idempotent.
+            val decor = window?.decorView
+            decor?.postDelayed({
+                insetsController?.show(WindowInsetsCompat.Type.systemBars())
+            }, 350L)
         }
     }
 

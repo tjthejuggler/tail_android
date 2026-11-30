@@ -634,10 +634,23 @@ internal fun Modifier.ghostGlassSquares(
                     // right kept a sliver-width tile that the left discarded
                     // by a fraction of a pixel, so the flat top rows showed
                     // off-screen slivers ONLY on the right edge.)
+                    //
+                    // EDGE-CORNER FIX (2026-11-26): the cutoffs MUST use the
+                    // row's WIDEST boundary scale, not its mid-depth. Each tile
+                    // is a trapezoid whose top and bottom edges are projected
+                    // with sTop / sBot separately; the edge nearer the screen
+                    // rim is wider than the mid-depth estimate. Sizing the
+                    // range on `depth` therefore stopped one virtual column too
+                    // early, and that column's near-edge CORNER — an angled
+                    // sliver poking in from the side — was left undrawn: the
+                    // four "missing grid square" holes at the left/right edges
+                    // above and below the horizon. Using max(sTop, sBot) keeps
+                    // every tile whose widest edge still touches the panel.
+                    val sWide = maxOf(sTop, sBot)
                     var cFirst = 0
-                    while (colLineX(cFirst, depth) > 0f) cFirst--
+                    while (colLineX(cFirst, sWide) > 0f) cFirst--
                     var cLast = GRID_COLUMNS - 1
-                    while (colLineX(cLast + 1, depth) < size.width) cLast++
+                    while (colLineX(cLast + 1, sWide) < size.width) cLast++
                     // Shimmer u comes STRAIGHT from the direction's formula
                     // with the raw (possibly negative / ≥ GRID_COLUMNS)
                     // column index — the formulas extrapolate linearly (or
