@@ -294,6 +294,8 @@ class GarminService {
             hrvLastNight = json.optInt("hrv_last_night").takeIf { it > 0 },
             sleepScore = json.optInt("sleep_score").takeIf { it > 0 },
             sleepDurationMinutes = json.optInt("sleep_duration_minutes").takeIf { it > 0 },
+            spo2Sleep = json.optInt("spo2_sleep").takeIf { it > 0 },
+            spo2Daily = json.optInt("spo2_daily").takeIf { it > 0 },
             steps = json.optInt("steps").takeIf { it > 0 },
             altitudeAscentMeters = json.optInt("altitude_ascent_meters").takeIf { it > 0 },
             distanceMeters = json.optInt("distance_meters").takeIf { it > 0 },
@@ -328,6 +330,10 @@ data class GarminMetricsDto(
     val sleepScore: Int?,
     /** Total time asleep in minutes (deep + light + REM, awake excluded). */
     val sleepDurationMinutes: Int?,
+    /** Average SpO2 (%) over the night's sleep ("Pulse Ox - During Sleep"); null when not recorded. */
+    val spo2Sleep: Int? = null,
+    /** Average SpO2 (%) across all readings of the day ("Pulse Ox - All Day"); null when not recorded. */
+    val spo2Daily: Int? = null,
     val steps: Int?,
     val altitudeAscentMeters: Int?,
     val distanceMeters: Int?,

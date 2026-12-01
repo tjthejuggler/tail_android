@@ -476,6 +476,11 @@ internal fun HabitViewModel.garminTypeKeywords(type: GarminType): List<String> =
     // "sleep score" is specific so it never steals a "Sleep Length" habit
     GarminType.SLEEP_SCORE -> listOf("sleep score", "sleep quality")
     GarminType.SLEEP_DURATION_MINUTES -> listOf("sleep length", "sleep duration", "sleep time")
+    // Both SpO2 types share keywords, so the more specific one wins by order:
+    // a habit named "Sleep SpO2" must link to SPO2_SLEEP, and only a habit
+    // without "sleep" in its name falls through to the all-day SPO2_DAILY.
+    GarminType.SPO2_SLEEP -> listOf("sleep spo2", "sleep spO2", "sleep pulse ox", "sleep blood oxygen", "night spo2")
+    GarminType.SPO2_DAILY -> listOf("spo2", "spO2", "pulse ox", "blood oxygen")
     GarminType.HRV_LAST_NIGHT, GarminType.HRV_WEEKLY_AVG -> listOf("hrv")
     GarminType.RESTING_HR -> listOf("resting hr", "resting heart")
     GarminType.VO2_MAX -> listOf("vo2")
@@ -530,10 +535,19 @@ internal suspend fun HabitViewModel.autoLinkMissingGarminHabits(
         if (type.name in linkedTypes) continue  // Already linked to some habit
 
         val keywords = garminTypeKeywords(type)
+        // The all-day SpO2 type shares generic keywords ("spo2", "pulse ox")
+        // with the sleep-specific one. Because this loop follows map order, a
+        // habit named "Sleep SpO2" could otherwise be grabbed by SPO2_DAILY.
+        // Exclude sleep/night-named habits from the all-day type so they are
+        // left for SPO2_SLEEP, whichever order the types are visited in.
+        val excludeKeywords = if (type == GarminType.SPO2_DAILY)
+            listOf("sleep", "night") else emptyList()
         val match = allHabitNames.firstOrNull { habitName ->
+            val lower = habitName.lowercase()
             habitName !in linkedHabits &&
             habitName !in newLinks &&
-            keywords.any { kw -> habitName.lowercase().contains(kw) }
+            excludeKeywords.none { lower.contains(it) } &&
+            keywords.any { kw -> lower.contains(kw) }
         }
 
         if (match != null) {

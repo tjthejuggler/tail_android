@@ -231,6 +231,8 @@ def fetch_daily_metrics(client: Garmin, date_str: str) -> Dict[str, Any]:
         "hrv_last_night": None,
         "sleep_score": None,
         "sleep_duration_minutes": None,
+        "spo2_sleep": None,
+        "spo2_daily": None,
         "fitness_age": None,
         "hrv_weekly_avg": None,
         "steps": None,
@@ -348,6 +350,29 @@ def fetch_daily_metrics(client: Garmin, date_str: str) -> Dict[str, Any]:
     if isinstance(stress_data, dict):
         if stress_data.get("avgStressLevel") is not None:
             metrics["stress_score"] = int(stress_data["avgStressLevel"])
+    time.sleep(INTER_REQUEST_DELAY)
+
+    # --- SpO2 (pulse oximetry) ---
+    # Garmin's daily spo2 endpoint reports TWO independent averages, and the
+    # watch setting decides which are populated:
+    #   spo2_sleep  = avgSleepSpO2  — average over the sleep the user WOKE FROM
+    #                on this calendar day ("Pulse Ox - During Sleep"). Same
+    #                attribution as sleep_score, so it lands on the same grid day.
+    #   spo2_daily  = averageSpO2   — average across ALL readings of the day
+    #                ("Pulse Ox - All Day"); the figure that makes sense as an
+    #                any-time / daytime habit.
+    # They are deliberately NOT mixed: a sleep-only night must not be reported
+    # as a daily average and vice versa. Either is null until the matching
+    # setting has been enabled and a reading synced, which simply leaves that
+    # day without a value. Stored as plain percentages (90-100 typical).
+    spo2_data = _safe(client.get_spo2_data, date_str)
+    if isinstance(spo2_data, dict):
+        avg_sleep_spo2 = spo2_data.get("avgSleepSpO2")
+        if avg_sleep_spo2 is not None:
+            metrics["spo2_sleep"] = int(round(float(avg_sleep_spo2)))
+        avg_daily_spo2 = spo2_data.get("averageSpO2")
+        if avg_daily_spo2 is not None:
+            metrics["spo2_daily"] = int(round(float(avg_daily_spo2)))
     time.sleep(INTER_REQUEST_DELAY)
 
     logger.info(f"Fetched metrics for {date_str}")

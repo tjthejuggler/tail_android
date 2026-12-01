@@ -281,6 +281,24 @@ class GarminDataExtractor:
                                 break
                     if avg_stress and avg_stress > 0:
                         self.data["STRESS_LEVEL"][date] = int(avg_stress)
+
+                # SpO2 (pulse oximetry). The GDPR export nests the day's
+                # pulse-ox under "spo2" with averageSpO2 / lowestSpO2 /
+                # latestSpO2 — the ALL-DAY average (watch "Pulse Ox - All
+                # Day"), so it maps to SPO2_DAILY. The sleep-window average
+                # (avgSleepSpO2) is NOT present in the export, so SPO2_SLEEP
+                # cannot be backfilled from a GDPR zip; it only accrues from
+                # the live fetch path. Null/absent until pulse-ox was enabled.
+                spo2 = entry.get("spo2")
+                if isinstance(spo2, dict):
+                    avg_spo2 = spo2.get("averageSpO2")
+                    if avg_spo2 is None:
+                        for agg in spo2.get("aggregatorList", []) or []:
+                            if isinstance(agg, dict) and agg.get("type") == "TOTAL":
+                                avg_spo2 = agg.get("averageSpO2")
+                                break
+                    if avg_spo2 and avg_spo2 > 0:
+                        self.data["SPO2_DAILY"][date] = int(round(float(avg_spo2)))
         except Exception as e:
             print(f"Warning: Failed to process daily data from {file_name}: {e}")
     

@@ -28,6 +28,10 @@ enum class GarminType(val label: String, val description: String) {
     HRV_WEEKLY_AVG("HRV Weekly Avg", "Average heart rate variability over 7 days"),
     SLEEP_SCORE("Sleep Score", "Overall sleep quality score (0-100)"),
     SLEEP_DURATION_MINUTES("Sleep Length", "Total sleep time in minutes"),
+    /** Average blood-oxygen (%) over the sleep woken from this day (watch "Pulse Ox - During Sleep"). */
+    SPO2_SLEEP("Sleep SpO2", "Average blood oxygen (%) during sleep"),
+    /** Average blood-oxygen (%) across all readings of the day (watch "Pulse Ox - All Day"). */
+    SPO2_DAILY("Daily SpO2", "Average blood oxygen (%) across the whole day"),
     STEPS("Steps", "Daily step count"),
     ALTITUDE_ASCENT_METERS("Altitude Ascent", "Total elevation climbed in meters"),
     DISTANCE_METERS("Distance", "Total distance traveled in meters"),
@@ -57,6 +61,7 @@ enum class GarminType(val label: String, val description: String) {
     fun formatDisplayValue(rawValue: Int): String = when (this) {
         DISTANCE_METERS -> "${rawValue / 1000} km"
         SLEEP_DURATION_MINUTES -> "${rawValue / 60}h${(rawValue % 60).toString().padStart(2, '0')}m"
+        SPO2_SLEEP, SPO2_DAILY -> "$rawValue%"
         FITNESS_AGE, FITNESS_AGE_DISTANCE -> {
             // Convert from hundredths to years and display with 2 decimal places
             val years = rawValue / 100.0
@@ -373,6 +378,16 @@ class GarminRepository(private val context: Context) {
 
         metrics.sleepDurationMinutes?.let {
             val dayMap = result.getOrPut(GarminType.SLEEP_DURATION_MINUTES) { mutableMapOf() }
+            dayMap[date] = it
+        }
+
+        metrics.spo2Sleep?.let {
+            val dayMap = result.getOrPut(GarminType.SPO2_SLEEP) { mutableMapOf() }
+            dayMap[date] = it
+        }
+
+        metrics.spo2Daily?.let {
+            val dayMap = result.getOrPut(GarminType.SPO2_DAILY) { mutableMapOf() }
             dayMap[date] = it
         }
 
