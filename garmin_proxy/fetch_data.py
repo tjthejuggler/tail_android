@@ -29,6 +29,7 @@ import logging
 import datetime
 import argparse
 import subprocess
+import sys
 from pathlib import Path
 from typing import Dict, Any, Optional, List, Tuple
 
@@ -298,10 +299,19 @@ def fetch_daily_metrics(client: Garmin, date_str: str) -> Dict[str, Any]:
     time.sleep(INTER_REQUEST_DELAY)
 
     # --- Sleep: score + duration + last night's HRV ---
+    # The SAME response also carries the per-minute sleep pulse-ox series
+    # (wellnessEpochSPO2DataDTOList, 60 s epochs with spo2Reading +
+    # readingConfidence) and its summary (wellnessSpO2SleepSummaryDTO).
+    # Extracting it here costs no extra Garmin call; it is stored under its
+    # own "spo2_night" key (see extract_spo2_night) for consumers that want
+    # the full overnight curve, not just the nightly average.
     sleep_data = _safe(client.get_sleep_data, date_str)
     if isinstance(sleep_data, dict):
         if sleep_data.get("avgOvernightHrv") is not None:
             metrics["hrv_last_night"] = int(sleep_data["avgOvernightHrv"])
+        spo2_night = extract_spo2_night(sleep_data, date_str)
+        if spo2_night is not None:
+            metrics["spo2_night"] = spo2_night
         sleep_dto = sleep_data.get("dailySleepDTO")
         if isinstance(sleep_dto, dict):
             # sleepTimeSeconds is total time asleep (deep + light + REM,
@@ -377,6 +387,139 @@ def fetch_daily_metrics(client: Garmin, date_str: str) -> Dict[str, Any]:
 
     logger.info(f"Fetched metrics for {date_str}")
     return metrics
+
+
+def extract_spo2_night(sleep_data: Dict[str, Any], date_str: str) -> Optional[Dict[str, Any]]:
+    """Pull the overnight SpO2 curve out of a get_sleep_data() response.
+
+    Garmin attributes a night to the calendar day the user WOKE on — the same
+    convention as sleep_score — so ``date_str`` is the wake-up morning and the
+    series normally starts the previous evening.
+
+    Returns None when the watch did not record pulse ox that night (no epoch
+    rows), so the day simply carries no curve. Otherwise::
+
+        {
+          "date": "2026-12-01",
+          "start_gmt": "2026-11-30T15:09:00",   # first epoch
+          "end_gmt":   "2026-11-30T22:56:00",   # last epoch
+          "epoch_s": 60,
+          "avg": 94.0, "lowest": 83, "highest": 99, "hr_avg": 46.0,
+          "sleep_start_gmt": ..., "sleep_end_gmt": ...,
+          "samples": [[ms_epoch_gmt, spo2, confidence], ...]   # sorted by time
+        }
+
+    ``confidence`` is Garmin's readingConfidence (higher = better; ~0-70).
+    Timestamps are epoch milliseconds (UTC) so consumers need no timezone
+    handling of Garmin's "GMT" strings.
+    """
+    rows = sleep_data.get("wellnessEpochSPO2DataDTOList")
+    if not isinstance(rows, list) or not rows:
+        return None
+
+    samples: List[List[Any]] = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        ts = _garmin_gmt_to_epoch_ms(r.get("epochTimestamp"))
+        val = r.get("spo2Reading")
+        if ts is None or not isinstance(val, (int, float)):
+            continue
+        conf = r.get("readingConfidence")
+        samples.append([int(ts), int(round(float(val))),
+                        int(conf) if isinstance(conf, (int, float)) else None])
+    if not samples:
+        return None
+    samples.sort(key=lambda s: s[0])
+
+    summary = sleep_data.get("wellnessSpO2SleepSummaryDTO")
+    summary = summary if isinstance(summary, dict) else {}
+    dto = sleep_data.get("dailySleepDTO")
+    dto = dto if isinstance(dto, dict) else {}
+
+    def _num(x: Any) -> Optional[float]:
+        return float(x) if isinstance(x, (int, float)) else None
+
+    def _iso_ms(x: Any) -> Optional[int]:
+        # dailySleepDTO carries epoch-ms ints; the summary DTO carries
+        # Garmin "GMT" strings — accept both.
+        if isinstance(x, (int, float)):
+            return int(x)
+        return _garmin_gmt_to_epoch_ms(x)
+
+    values = [s[1] for s in samples]
+    epoch_s = rows[0].get("epochDuration") if isinstance(rows[0], dict) else None
+
+    def _first(*vals: Any) -> Optional[float]:
+        for v in vals:
+            if v is not None:
+                return v
+        return None
+
+    return {
+        "date": date_str,
+        "start_gmt": samples[0][0],
+        "end_gmt": samples[-1][0],
+        "epoch_s": int(epoch_s) if isinstance(epoch_s, (int, float)) else 60,
+        # Garmin's own summary figures when present, else computed from the
+        # series so consumers always get a consistent set.
+        "avg": _first(_num(summary.get("averageSPO2")), sum(values) / len(values)),
+        "lowest": _first(_num(summary.get("lowestSPO2")), float(min(values))),
+        "highest": _first(_num(dto.get("highestSpO2Value")), float(max(values))),
+        "hr_avg": _num(summary.get("averageSpO2HR")),
+        "sleep_start_gmt": _iso_ms(dto.get("sleepStartTimestampGMT")),
+        "sleep_end_gmt": _iso_ms(dto.get("sleepEndTimestampGMT")),
+        "samples": samples,
+    }
+
+
+def backfill_spo2(dates: List[str]) -> int:
+    """(Re)fetch only the overnight SpO2 curve for [dates] and merge it in.
+
+    Used to populate ``spo2_night`` for nights recorded before the series was
+    captured, or when the regular fetch ran before the watch had synced its
+    sleep pulse ox. Each date costs exactly one get_sleep_data call.
+    """
+    client = get_client()
+    cache = load_cache()
+    cache.setdefault("data", {})
+    written = 0
+    for date_str in dates:
+        try:
+            sleep_data = client.get_sleep_data(date_str)
+        except Exception as e:  # keep going: one bad day must not stop the rest
+            logger.warning(f"spo2 backfill {date_str}: get_sleep_data failed: {e}")
+            continue
+        night = extract_spo2_night(sleep_data, date_str)
+        if night is None:
+            logger.info(f"spo2 backfill {date_str}: no pulse-ox series")
+            continue
+        day = cache["data"].setdefault(date_str, {"date": date_str})
+        day["spo2_night"] = night
+        written += 1
+        logger.info(
+            f"spo2 backfill {date_str}: {len(night['samples'])} epochs, "
+            f"avg {night['avg']:.1f}, low {night['lowest']:.0f}"
+        )
+        time.sleep(INTER_REQUEST_DELAY)
+    if written:
+        save_cache(cache)
+    logger.info(f"spo2 backfill done: {written} night(s) written")
+    return 0
+
+
+_GARMIN_GMT_FMT = "%Y-%m-%dT%H:%M:%S"
+
+
+def _garmin_gmt_to_epoch_ms(value: Any) -> Optional[int]:
+    """Garmin "2026-11-30T15:09:00.0" (already UTC) -> epoch milliseconds."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        dt = datetime.datetime.strptime(value[:19], _GARMIN_GMT_FMT)
+        return int(dt.replace(tzinfo=datetime.timezone.utc).timestamp() * 1000)
+    except ValueError:
+        return None
 
 
 def fetch_fitness_age(client: Garmin, date_str: str) -> Optional[int]:
@@ -696,7 +839,24 @@ if __name__ == "__main__":
                         help=f"Number of days to fetch (default: {DEFAULT_DAYS})")
     parser.add_argument("--force", action="store_true",
                         help="Bypass rate limiting and force a fresh fetch")
+    parser.add_argument("--backfill-spo2", nargs="*", metavar="YYYY-MM-DD",
+                        help="Only (re)fetch the overnight SpO2 curve for the "
+                             "given dates (default: last 7 days) and merge it "
+                             "into the cache. No other metrics are touched and "
+                             "the rate limiter is ignored (one sleep call/day).")
     args = parser.parse_args()
+
+    if args.backfill_spo2 is not None:
+        dates = args.backfill_spo2 or [
+            (datetime.date.today() - datetime.timedelta(days=i)).isoformat()
+            for i in range(7)
+        ]
+        try:
+            raise SystemExit(backfill_spo2(dates))
+        except TokenExpiredError as e:
+            logger.error(str(e))
+            logger.error("Run: . venv/bin/activate && python3 auth_bridge.py")
+            raise SystemExit(2)
 
     try:
         cache = fetch_garmin_data(days=args.days, force=args.force)

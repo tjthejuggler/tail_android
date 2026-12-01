@@ -52,7 +52,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Any
 
@@ -844,6 +844,82 @@ def _queue_garmin_refresh_event() -> None:
 _garmin_source = _sources.get("garmin")
 if _garmin_source is not None:
     _garmin_source.on_fetch_complete = _queue_garmin_refresh_event
+
+
+# ── Overnight SpO2 (pulse ox) series for Sploot ─────────────────────────────
+# The auto-generated /api/v1/garmin/* endpoints only expose a day's summary
+# scalars. Sploot plots the whole-night curve, so these two routes read the
+# richer "spo2_night" object fetch_data.py stores per day (same shape as the
+# Garmin proxy's /api/v1/spo2/night, so a client can talk to either server).
+
+SPO2_KEYS_EXPORT = ("start_epoch_ms", "end_epoch_ms", "epoch_s", "avg", "lowest",
+                    "highest", "hr_avg", "sleep_start_epoch_ms", "sleep_end_epoch_ms")
+
+
+def _spo2_night_payload(date_str: str, night: Dict[str, Any]) -> Dict[str, Any]:
+    """Rename the cache's *_gmt epoch-ms keys to the public *_epoch_ms names."""
+    out: Dict[str, Any] = {"date": night.get("date", date_str), "samples": night.get("samples", [])}
+    for public, internal in (
+        ("start_epoch_ms", "start_gmt"), ("end_epoch_ms", "end_gmt"),
+        ("sleep_start_epoch_ms", "sleep_start_gmt"), ("sleep_end_epoch_ms", "sleep_end_gmt"),
+    ):
+        out[public] = night.get(internal)
+    for k in ("epoch_s", "avg", "lowest", "highest", "hr_avg"):
+        out[k] = night.get(k)
+    return out
+
+
+@app.get("/api/v1/spo2/night")
+def spo2_night(date: str = None, api_key: str = Security(verify_key)):
+    """
+    Overnight SpO2 curve for one night.
+
+    `date` is the WAKE-UP morning (YYYY-MM-DD), same attribution as the
+    garmin source's sleep_score / spo2_sleep. Defaults to yesterday.
+    404 when that night carries no pulse-ox series.
+    """
+    if _garmin_source is None:
+        raise HTTPException(status_code=503, detail="garmin source not registered")
+    if date is None:
+        date = (datetime.now().date() - timedelta(days=1)).isoformat()
+    cache = _garmin_source._load_cache()
+    day = cache.get("data", {}).get(date)
+    night = day.get("spo2_night") if isinstance(day, dict) else None
+    if not isinstance(night, dict) or not night.get("samples"):
+        raise HTTPException(status_code=404, detail=f"No overnight SpO2 series for {date}")
+    return _spo2_night_payload(date, night)
+
+
+@app.get("/api/v1/spo2/nights")
+def spo2_nights(start_date: str = None, end_date: str = None, api_key: str = Security(verify_key)):
+    """
+    Dates in [start_date, end_date] that carry an overnight SpO2 series
+    (summaries only, no samples) — cheap discovery for a client backfilling
+    missed nights. Defaults to the last 14 days ending TODAY (a night is
+    attributed to its wake-up morning, so the night that just ended is
+    already "today").
+    """
+    if _garmin_source is None:
+        raise HTTPException(status_code=503, detail="garmin source not registered")
+    end = (datetime.fromisoformat(end_date).date() if end_date
+           else datetime.now().date())
+    start = (datetime.fromisoformat(start_date).date() if start_date
+             else end - timedelta(days=13))
+    cache = _garmin_source._load_cache()
+    nights: List[Dict[str, Any]] = []
+    for date_str, day in cache.get("data", {}).items():
+        try:
+            d = datetime.fromisoformat(date_str).date()
+        except ValueError:
+            continue
+        if not (start <= d <= end) or not isinstance(day, dict):
+            continue
+        night = day.get("spo2_night")
+        if isinstance(night, dict) and night.get("samples"):
+            nights.append({"date": date_str, "samples": len(night["samples"]),
+                           "avg": night.get("avg"), "lowest": night.get("lowest")})
+    nights.sort(key=lambda n: n["date"])
+    return {"start_date": start.isoformat(), "end_date": end.isoformat(), "nights": nights}
 
 
 # ── Quick Capture Assist (phone → PC fast-path actions) ─────────────────────

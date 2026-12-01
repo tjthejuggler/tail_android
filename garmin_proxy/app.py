@@ -116,6 +116,104 @@ def get_health_metrics(date: str = None, api_key: str = Security(api_key_header)
     return metrics
 
 
+@app.get("/api/v1/spo2/night")
+def get_spo2_night(date: str = None, api_key: str = Security(api_key_header)):
+    """
+    Overnight SpO2 (pulse ox) curve for one night — the per-minute series
+    Garmin records during sleep, for consumers that plot the whole night
+    (Sploot) rather than just the averages in /api/v1/health-metrics.
+
+    Query Parameters:
+    - date: ISO date string (YYYY-MM-DD), the WAKE-UP morning of the night
+      (same attribution as sleep_score / spo2_sleep). Defaults to yesterday
+      if not provided (today's night is usually still being slept).
+
+    Response (200):
+    {
+        "date": "2026-12-01",
+        "start_epoch_ms": 1796051340000,   # first epoch, UTC epoch ms
+        "end_epoch_ms":   1796079360000,   # last epoch
+        "epoch_s": 60,
+        "avg": 94.0, "lowest": 83.0, "highest": 99.0, "hr_avg": 46.0,
+        "sleep_start_epoch_ms": ..., "sleep_end_epoch_ms": ...,
+        "samples": [[epoch_ms, spo2_percent, reading_confidence], ...]
+    }
+
+    404 when the night has no recorded pulse-ox series (watch setting off,
+    night not yet synced, or date outside the cache). 401/403 on a bad key.
+    """
+    if api_key != API_KEY:
+        raise HTTPException(status_code=403, detail="Forbidden: Invalid App Token")
+
+    if date is None:
+        date = (datetime.now().date() - timedelta(days=1)).isoformat()
+
+    day = get_metrics_for_date(date)
+    night = (day or {}).get("spo2_night")
+    if not isinstance(night, dict) or not night.get("samples"):
+        raise HTTPException(
+            status_code=404,
+            detail=f"No overnight SpO2 series for {date}",
+        )
+    return {
+        "date": night.get("date", date),
+        "start_epoch_ms": night.get("start_gmt"),
+        "end_epoch_ms": night.get("end_gmt"),
+        "epoch_s": night.get("epoch_s", 60),
+        "avg": night.get("avg"),
+        "lowest": night.get("lowest"),
+        "highest": night.get("highest"),
+        "hr_avg": night.get("hr_avg"),
+        "sleep_start_epoch_ms": night.get("sleep_start_gmt"),
+        "sleep_end_epoch_ms": night.get("sleep_end_gmt"),
+        "samples": night["samples"],
+    }
+
+
+@app.get("/api/v1/spo2/nights")
+def list_spo2_nights(
+    start_date: str = None,
+    end_date: str = None,
+    api_key: str = Security(api_key_header),
+):
+    """
+    Which nights in [start_date, end_date] carry an overnight SpO2 series.
+
+    Cheap discovery call for a client catching up on missed nights: it
+    returns only dates + summary figures, never the samples. Defaults to the
+    last 14 days ending TODAY — a night is attributed to its wake-up
+    morning, so the night that just ended is already "today".
+
+    Response: {"start_date": ..., "end_date": ..., "nights": [{"date": ...,
+    "samples": 310, "avg": 94.0, "lowest": 83.0}, ...]} (chronological)
+    """
+    if api_key != API_KEY:
+        raise HTTPException(status_code=403, detail="Forbidden: Invalid App Token")
+
+    end = datetime.fromisoformat(end_date).date() if end_date else datetime.now().date()
+    start = datetime.fromisoformat(start_date).date() if start_date else end - timedelta(days=13)
+
+    cache = load_cache()
+    nights = []
+    for date_str, day in cache.get("data", {}).items():
+        try:
+            d = datetime.fromisoformat(date_str).date()
+        except ValueError:
+            continue
+        if not (start <= d <= end):
+            continue
+        night = day.get("spo2_night") if isinstance(day, dict) else None
+        if isinstance(night, dict) and night.get("samples"):
+            nights.append({
+                "date": date_str,
+                "samples": len(night["samples"]),
+                "avg": night.get("avg"),
+                "lowest": night.get("lowest"),
+            })
+    nights.sort(key=lambda n: n["date"])
+    return {"start_date": start.isoformat(), "end_date": end.isoformat(), "nights": nights}
+
+
 @app.get("/api/v1/vo2-precise")
 def get_vo2_precise(api_key: str = Security(api_key_header)):
     """
