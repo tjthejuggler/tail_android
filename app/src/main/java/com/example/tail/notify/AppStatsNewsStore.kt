@@ -28,8 +28,13 @@ object AppStatsNewsStore {
      * series builder disappear instead of lingering with wrong numbers.
      * v2: fixes inverted-binary double-counting and no-points streak parity.
      * v3: entries gain record_date (clickable in the news popup).
+     * v4: buildSeries streak aggregates now REALLY exclude no-points habits
+     *     (v2's claim was never true for the notifier) and start at the
+     *     earliest primary/alt-slot date — matching the App Stats screen,
+     *     so "total streak days" notifications use the same number the
+     *     screen shows.
      */
-    private const val FEED_VERSION = 3
+    private const val FEED_VERSION = 4
 
     /** How long news entries stay visible before aging out. */
     const val RETENTION_DAYS = 7L

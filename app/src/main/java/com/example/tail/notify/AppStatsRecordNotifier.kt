@@ -260,21 +260,43 @@ object AppStatsRecordNotifier {
             }
         }
 
-        // Per-habit streak / anti-streak per date (enabled habits only, from
-        // each habit's first entry date — same as the App Stats graphs).
-        // NOTE: like the App Stats screen's streak aggregates, this INCLUDES
-        // no-points habits (they can still carry streaks) — only internal
-        // value-slot keys and disabled habits are skipped.
+        // Per-habit streak / anti-streak per date (enabled, point-earning
+        // habits only, from each habit's first entry date — same as the App
+        // Stats graphs).
+        // Parity contract: the App Stats screen's overview aggregates
+        // (totalStreakDays / totalAntiStreakDays / totalNetStreakDays and
+        // their historical series) exclude internal value-slot keys,
+        // disabled habits AND no-points habits. This builder MUST exclude the
+        // same set — it previously included no-points habits, so the
+        // notification's "total streak days" was computed over a larger
+        // habit set than the number shown on the stats screen, producing
+        // "record within reach" numbers that appeared nowhere in-app.
         val streakSums = IntArray(sortedDates.size)
         val antiStreakSums = IntArray(sortedDates.size)
         val streakCounts = IntArray(sortedDates.size)
         val antiStreakCounts = IntArray(sortedDates.size)
         val parsedDates = sortedDates.map { runCatching { LocalDate.parse(it) }.getOrNull() }
 
-        for (habitName in db.keys.filter { !isInternalValueKey(it) }) {
+        for (habitName in db.keys.filter { !isInternalValueKey(it) && it !in settings.noPointsHabits }) {
             if (habitName in settings.disabledHabits) continue
             val entries = db[habitName] ?: emptyMap()
-            val habitFirstDate = entries.keys.minOrNull() ?: continue
+            // Mirror computeAppStats: minutes-primary and fallback habits
+            // may have their earliest data in the alternate slot, so the
+            // streak window starts at the earliest of both slots.
+            val habitFirstDate = run {
+                val primFirst = entries.keys.minOrNull()
+                if (habitName in settings.widgetTimerMinutesPrimary ||
+                    habitName in settings.secondaryValueFallbackHabits
+                ) {
+                    val altKey = if (habitName in settings.widgetTimerMinutesPrimary) {
+                        minutesKey(habitName)
+                    } else {
+                        fallbackSlotKey(habitName, settings.secondaryValueHabits, db)
+                    }
+                    val altFirst = db[altKey]?.keys?.minOrNull()
+                    listOfNotNull(primFirst, altFirst).minOrNull()
+                } else primFirst
+            } ?: continue
             var lastDoneDate: LocalDate? = null
             var streak = 0
             var habitStarted = false
