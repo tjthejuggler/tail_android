@@ -222,6 +222,8 @@ All endpoints require the `X-App-Auth` header (except `/health`).
 | GET | `/api/v1/garmin/latest` | Most recent day's Garmin health metrics |
 | GET | `/api/v1/garmin/recent?limit=10` | N most recent days of Garmin metrics |
 | GET | `/api/v1/garmin/health` | Garmin source health (cache status) |
+| GET | `/api/v1/spo2/night?date=YYYY-MM-DD` | Overnight Garmin SpO₂ curve (per-minute epochs + summary) for one night, keyed by **wake-up date**; defaults to yesterday; 404 if no series (auth required) |
+| GET | `/api/v1/spo2/nights?start_date=&end_date=` | Discovery: which nights have a SpO₂ series (`date`, `samples`, `avg`, `lowest`); defaults to the last 14 days ending today (auth required) |
 | GET/POST | `/api/v1/pc_widget/config` | PC bubble widget habit squares (phone pushes) |
 | POST | `/api/v1/pc_widget/event` | Queue one PC habit event (bridge assigns ID) |
 | GET | `/api/v1/pc_widget/events` | PC habit events not yet acked by the phone |
