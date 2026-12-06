@@ -1513,20 +1513,28 @@ fun HabitGridScreen(
             // NOTE: the offset must live on the title/actions CONTENT, never on
             // the TopAppBar modifier itself — ghostGlassSquares panels must not
             // shift, or the neighbouring panels' lattice tiling overlaps/gaps
-            // (grey/black seam lines).
+            // (grey/black seam lines). This ALSO means the status-bar inset
+            // must never be a modifier padding here: a modifier padding applied
+            // before ghostGlassSquares pushes the lattice DOWN and leaves the
+            // strip behind the status bar unpainted (black band, 2026-12-06).
             //
-            // windowInsets = 0: the bar must NOT consume Compose's (possibly
-            // frozen) status-bar inset. It is padded with the live platform
-            // status-bar height instead, so its height always matches the bar
-            // that is actually on screen right now.
+            // windowInsets: the bar must NOT consume Compose's (possibly
+            // frozen) status-bar inset, so it is given the LIVE platform value
+            // (barInsets.top) instead. TopAppBar applies windowInsets as
+            // INTERNAL padding — the bar grows by the status-bar height and
+            // its content is pushed below it, while the modifier/ghostGlass
+            // lattice still spans the whole bar, edge-to-edge behind the
+            // status bar exactly as it always has.
+            val density = LocalDensity.current
+            val liveTopInset = with(density) {
+                WindowInsets(left = 0, top = barInsets.top.roundToPx(), right = 0, bottom = 0)
+            }
             TopAppBar(
-                modifier = Modifier
-                    .padding(top = barInsets.top)
-                    .ghostGlassSquares(
-                        shimmerSweep = { shimmerSweep.value },
-                        shimmerDirection = { shimmerDirection.value }
-                    ),
-                windowInsets = WindowInsets(0, 0, 0, 0),
+                modifier = Modifier.ghostGlassSquares(
+                    shimmerSweep = { shimmerSweep.value },
+                    shimmerDirection = { shimmerDirection.value }
+                ),
+                windowInsets = liveTopInset,
                 title = {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
