@@ -1,6 +1,7 @@
 package com.example.tail.ui.common
 
 import android.graphics.Color
+import kotlin.math.roundToInt
 
 /**
  * The app-wide point-total colour ranking (the "number colour ranking system").
@@ -106,4 +107,43 @@ object PointTierColors {
      */
     fun accentArgbForPoints(points: Int): Int =
         if (points <= 0) 0 else tierFor(points).accent
+
+    /**
+     * Continuous red → white colour for a 0..1 "badness" fraction, blending
+     * smoothly through the seven plain tier hues of the ladder (red · orange
+     * · green · blue · pink · yellow · white) rather than snapping to one.
+     *
+     * `t` follows the app's ranking direction: **1.0 is the WORST end** (pure
+     * red, like a 1-point day) and **0.0 is the BEST end** (white, like a
+     * 56+ day). The combo tiers past white are deliberately NOT included —
+     * this is a plain gradient, not a rank badge. Used by the scene widget's
+     * water glass for its 3-day average ring, where a HIGH mark (little
+     * drunk) is bad and a LOW mark (consistently hydrated) is good.
+     *
+     * Returns an opaque ARGB int; callers add their own alpha if a tint is
+     * wanted (e.g. `(band and 0x00FFFFFF) or (ALPHA shl 24)`).
+     */
+    fun ladderArgbForBadness(t: Float): Int {
+        val stops = LADDER_STOPS
+        val x = (t.coerceIn(0f, 1f) * (stops.size - 1))
+        val i = x.toInt().coerceIn(0, stops.size - 2)
+        val f = x - i
+        val a = stops[i]
+        val b = stops[i + 1]
+        fun ch(shift: Int): Int =
+            (((a ushr shift) and 0xFF) + (((b ushr shift) and 0xFF) -
+                ((a ushr shift) and 0xFF)) * f).roundToInt()
+        return (0xFF shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+    }
+
+    /** Best → worst: white · yellow · pink · blue · green · orange · red. */
+    private val LADDER_STOPS = intArrayOf(
+        TIERS[6].let { (0xFF shl 24) or (it.r shl 16) or (it.g shl 8) or it.b },  // white
+        TIERS[5].let { (0xFF shl 24) or (it.r shl 16) or (it.g shl 8) or it.b },  // yellow
+        TIERS[4].let { (0xFF shl 24) or (it.r shl 16) or (it.g shl 8) or it.b },  // pink
+        TIERS[3].let { (0xFF shl 24) or (it.r shl 16) or (it.g shl 8) or it.b },  // blue
+        TIERS[2].let { (0xFF shl 24) or (it.r shl 16) or (it.g shl 8) or it.b },  // green
+        TIERS[1].let { (0xFF shl 24) or (it.r shl 16) or (it.g shl 8) or it.b },  // orange
+        TIERS[0].let { (0xFF shl 24) or (it.r shl 16) or (it.g shl 8) or it.b }   // red
+    )
 }

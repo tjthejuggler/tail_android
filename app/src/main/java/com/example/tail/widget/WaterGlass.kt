@@ -77,6 +77,24 @@ object WaterGlass {
     private const val BASE_FRAC = 0.15f
 
     /**
+     * Core thickness of the 3-day average ring, as a fraction of art
+     * height. Deliberately thinner than the meniscus band (0.010) so the
+     * mark reads as a hairline etched around the glass rather than a
+     * second surface. A feathered halo extends ~this far beyond the core.
+     */
+    private const val AVG_BAND_THICK_FRAC = 0.006f
+
+    /**
+     * Peak opacity of the 3-day average ring (0..255). Mostly clear — the
+     * ring is a faint tinted mark on the crystal, never a solid bar. It is
+     * composited source-over whatever lies beneath (bare crystal OR the
+     * live water body), so a submerged ring still reads as a tint through
+     * the water instead of vanishing under it. The glass art then draws on
+     * top of it, adding its own veiling.
+     */
+    private const val AVG_BAND_ALPHA = 150
+
+    /**
      * Depth of the surface dome, as a fraction of art height. The free
      * surface projects as an ellipse with the same perspective as the
      * art's rim opening: highest at the glass centre, meeting the walls
@@ -140,6 +158,46 @@ object WaterGlass {
     }
 
     /**
+     * 3-day AVERAGE water level for the scene's average ring: the mean of
+     * [levelFor]'s clamped daily level over the two days BEFORE [today]
+     * plus [today] itself (so far). Same semantics as the live level — 1.0
+     * means barely anything drunk across the window (ring near the brim),
+     * 0.0 means the goal was met every day (ring near the floor). Returns
+     * null when no water habit with a valid goal is configured — the ring
+     * is simply not drawn.
+     *
+     * Each day is clamped to 0..1 BEFORE averaging (over-drinking on one
+     * day cannot "buy" a lower ring for a bad day), and a day with no entry
+     * counts as 0 intake = level 1.0 — exactly what [levelFor] would show
+     * for that day. With several water habits the LOWEST per-habit average
+     * wins (mirroring [levelFor]'s selection), so the ring sits where the
+     * live glass actually settles rather than on a blended mean.
+     */
+    fun avgLevelFor(
+        db: Map<String, Map<String, Int>>,
+        waterHabits: Set<String>,
+        waterDailyGoals: Map<String, Int>,
+        today: LocalDate = LocalDate.now()
+    ): Float? {
+        if (waterHabits.isEmpty()) return null
+        var best: Float? = null
+        for (name in waterHabits) {
+            val goal = (waterDailyGoals[name] ?: com.example.tail.data.DEFAULT_WATER_DAILY_GOAL)
+            if (goal <= 0) continue
+            var daySum = 0f
+            // today, yesterday, the day before — all three count equally.
+            for (offset in 0..2) {
+                val day = today.minusDays(offset.toLong()).toString()
+                val intake = db[name]?.get(day) ?: 0
+                daySum += (1f - intake.toFloat() / goal.toFloat()).coerceIn(0f, 1f)
+            }
+            val habitAvg = daySum / 3f
+            best = minOf(best ?: habitAvg, habitAvg)
+        }
+        return best
+    }
+
+    /**
      * The water habit the glass currently REPRESENTS — the one whose
      * clamped level is the lowest (mirrors [levelFor]'s selection) — or
      * null when no water habit with a valid goal is configured. The
@@ -183,7 +241,8 @@ object WaterGlass {
         level: Float?,
         paint: Paint,
         glassCache: HashMap<String, Bitmap?>,
-        fillCache: HashMap<String, Bitmap?>
+        fillCache: HashMap<String, Bitmap?>,
+        avgLevel: Float? = null
     ) {
         val lv = level ?: return
         val glass = cachedDrawable(context, "scene_water_glass", glassCache) ?: return
@@ -196,10 +255,15 @@ object WaterGlass {
         val top = bottom - drawH
         val glassRect = RectF(left, top, left + drawW, bottom)
 
-        if (fill != null && lv > 0.001f) {
+        // The water layer is needed when there is water to draw OR a
+        // 3-day average ring to etch (the ring lives in the same layer, so
+        // it is masked to the glass's exact tapered interior for free).
+        val wantBody = fill != null && lv > 0.001f
+        val wantRing = avgLevel != null
+        if (wantBody || wantRing) {
             val interior = interiorOf(glass)
             if (interior.bottom > interior.top) {
-                val water = buildWaterLayer(glass, fill, interior, lv)
+                val water = buildWaterLayer(glass, interior, lv, fill, avgLevel)
                 if (water != null) {
                     canvas.drawBitmap(water, null, glassRect, paint)
                     water.recycle()
@@ -220,12 +284,18 @@ object WaterGlass {
      * FULL span is watered (no alpha filter): the water slides UNDER the
      * wall glare strips, and the glass art drawn on top keeps its own
      * highlights while the tint shows through everywhere translucent.
+     *
+     * When [avgLevel] is non-null a thin 3-day average RING is etched into
+     * the layer FIRST (see the block below), so the live water body and
+     * the meniscus always paint over it. [fill] may be null when only the
+     * ring is wanted (empty glass, goal met) — the body is simply skipped.
      */
     private fun buildWaterLayer(
         glass: Bitmap,
-        fill: Bitmap,
         interior: Interior,
-        lv: Float
+        lv: Float,
+        fill: Bitmap?,
+        avgLevel: Float? = null
     ): Bitmap? {
         val gw = glass.width
         val gh = glass.height
@@ -262,54 +332,127 @@ object WaterGlass {
         fun floorBoundaryY(x: Int, xs: Int, xe: Int): Float =
             waterBottom + bowBot * arcAt(x, xs, xe)
 
-        // Pre-fetch the water texture once for direct sampling.
-        val fw = fill.width
-        val fh = fill.height
-        val fillPx = IntArray(fw * fh)
-        fill.getPixels(fillPx, 0, fw, 0, 0, fw, fh)
-
-        // Tile scale in art pixels (glass-width-proportional).
-        val tile = (gw * 0.9f).toInt().coerceAtLeast(8)
-
         val out = IntArray(gw * gh) // zero-initialised → transparent
-        val bodyTop = (surfaceY - bow.toInt()).coerceAtLeast(interior.top)
-        val bodyBot = (waterBottom + bowBot.toInt()).coerceAtMost(gh - 1)
-        for (y in bodyTop..bodyBot) {
-            val xs = interior.rowStart[y]
-            val xe = interior.rowEnd[y]
-            if (xs < 0) continue
-            val ty = ((y % tile) * fh / tile)
-            for (x in xs..xe) {
-                // Curved clip: between the domed surface above and the
-                // dipping floor below. No alpha filter — the FULL span
-                // is watered so the body reaches into the wall glare
-                // strips (the glass art on top re-adds its highlights).
-                if (y < surfaceBoundaryY(x, xs, xe)) continue
-                if (y > floorBoundaryY(x, xs, xe)) continue
-                val tx = ((x % tile) * fw / tile)
-                val c = fillPx[ty * fw + tx]
-                // Composite: water colour at WATER_ALPHA over the tile's
-                // own luminance modulation (keep tile RGB, set alpha).
-                out[y * gw + x] = (c and 0x00FFFFFF) or
-                    (WATER_ALPHA shl 24)
+
+        // ── LIVE WATER BODY ───────────────────────────────────────────────
+        // Only when there is water to show (goal met → empty glass, the
+        // ring alone remains as the faint etched mark on the crystal).
+        if (fill != null && frac > 0.001f) {
+            // Pre-fetch the water texture once for direct sampling.
+            val fw = fill.width
+            val fh = fill.height
+            val fillPx = IntArray(fw * fh)
+            fill.getPixels(fillPx, 0, fw, 0, 0, fw, fh)
+
+            // Tile scale in art pixels (glass-width-proportional).
+            val tile = (gw * 0.9f).toInt().coerceAtLeast(8)
+
+            val bodyTop = (surfaceY - bow.toInt()).coerceAtLeast(interior.top)
+            val bodyBot = (waterBottom + bowBot.toInt()).coerceAtMost(gh - 1)
+            for (y in bodyTop..bodyBot) {
+                val xs = interior.rowStart[y]
+                val xe = interior.rowEnd[y]
+                if (xs < 0) continue
+                val ty = ((y % tile) * fh / tile)
+                for (x in xs..xe) {
+                    // Curved clip: between the domed surface above and the
+                    // dipping floor below. No alpha filter — the FULL span
+                    // is watered so the body reaches into the wall glare
+                    // strips (the glass art on top re-adds its highlights).
+                    if (y < surfaceBoundaryY(x, xs, xe)) continue
+                    if (y > floorBoundaryY(x, xs, xe)) continue
+                    val tx = ((x % tile) * fw / tile)
+                    val c = fillPx[ty * fw + tx]
+                    // Composite: water colour at WATER_ALPHA over the tile's
+                    // own luminance modulation (keep tile RGB, set alpha).
+                    out[y * gw + x] = (c and 0x00FFFFFF) or
+                        (WATER_ALPHA shl 24)
+                }
+            }
+
+            // Luminous meniscus band hugging the CURVED surface line (full
+            // span like the body, capped at the flat floor line so a
+            // near-empty glass never paints the band onto the solid foot).
+            val bandThick = gh * 0.010f
+            val bandTop = (surfaceY - bow.toInt()).coerceAtLeast(0)
+            val bandBot = (surfaceY + bandThick.toInt())
+                .coerceAtMost(waterBottom).coerceAtMost(gh - 1)
+            for (y in bandTop..bandBot) {
+                val xs = interior.rowStart[y]
+                val xe = interior.rowEnd[y]
+                if (xs < 0) continue
+                for (x in xs..xe) {
+                    val dy = y - surfaceBoundaryY(x, xs, xe)
+                    if (dy < 0 || dy > bandThick) continue
+                    out[y * gw + x] = SURFACE_COLOR
+                }
             }
         }
 
-        // Luminous meniscus band hugging the CURVED surface line (full
-        // span like the body, capped at the flat floor line so a
-        // near-empty glass never paints the band onto the solid foot).
-        val bandThick = gh * 0.010f
-        val bandTop = (surfaceY - bow.toInt()).coerceAtLeast(0)
-        val bandBot = (surfaceY + bandThick.toInt())
-            .coerceAtMost(waterBottom).coerceAtMost(gh - 1)
-        for (y in bandTop..bandBot) {
-            val xs = interior.rowStart[y]
-            val xe = interior.rowEnd[y]
-            if (xs < 0) continue
-            for (x in xs..xe) {
-                val dy = y - surfaceBoundaryY(x, xs, xe)
-                if (dy < 0 || dy > bandThick) continue
-                out[y * gw + x] = SURFACE_COLOR
+        // ── 3-DAY AVERAGE RING ───────────────────────────────────────────
+        // A hairline etched around the glass at the 3-day average level,
+        // hugging the SAME domed ellipse the live surface uses so it reads
+        // as a circular mark following the circumference (not a flat ruler
+        // line). Mostly clear with a faint tint from the app's red→white
+        // ladder: a HIGH mark (little drunk on average) is red, a LOW mark
+        // (consistently hydrated) is white. Painted LAST and composited
+        // source-over, so when the ring sits BELOW today's surface it still
+        // shows as a tint THROUGH the water instead of hiding under it.
+        // The exception is the luminous meniscus: the ring never paints on
+        // top of it, so the live surface line stays the brightest feature.
+        if (avgLevel != null) {
+            val avgFrac = avgLevel.coerceIn(0f, 1f)
+            val avgY = waterBottom -
+                ((waterBottom - interior.top) * avgFrac).toInt()
+            // Tint follows the badness ladder: high ring = red, low = white.
+            val tint = com.example.tail.ui.common.PointTierColors
+                .ladderArgbForBadness(avgFrac)
+            val tr = (tint shr 16) and 0xFF
+            val tg = (tint shr 8) and 0xFF
+            val tb = tint and 0xFF
+            val ringThick = gh * AVG_BAND_THICK_FRAC
+            // Feathered extent: the halo fades out over one core-width on
+            // either side so the mark reads as etched glass, not a step.
+            val feather = ringThick
+            val ringTop = (avgY - bow.toInt() - feather.toInt() - 1).coerceAtLeast(0)
+            val ringBot = (avgY + ringThick.toInt() + feather.toInt() + 2)
+                .coerceAtMost(waterBottom).coerceAtMost(gh - 1)
+            for (y in ringTop..ringBot) {
+                val xs = interior.rowStart[y]
+                val xe = interior.rowEnd[y]
+                if (xs < 0) continue
+                for (x in xs..xe) {
+                    // Signed distance from the domed ring centre line, in
+                    // art pixels, positive downward.
+                    val d = y - (avgY - bow * arcAt(x, xs, xe)) - ringThick * 0.5f
+                    val ad = Math.abs(d)
+                    // Core: full alpha. Halo: linear fade to 0 over `feather`.
+                    val a = if (ad <= ringThick * 0.5f) 1f
+                            else ((feather - (ad - ringThick * 0.5f)) / feather)
+                                .coerceIn(0f, 1f)
+                    if (a <= 0f) continue
+                    val alpha = (AVG_BAND_ALPHA * a).toInt().coerceIn(0, 255)
+                    val idx = y * gw + x
+                    val dst = out[idx]
+                    // Never paint over the luminous meniscus line.
+                    if (dst == SURFACE_COLOR) continue
+                    val da = (dst ushr 24) and 0xFF
+                    if (da == 0) {
+                        out[idx] = (tr shl 16) or (tg shl 8) or tb or (alpha shl 24)
+                    } else {
+                        // Source-over onto the water pixel (straight alpha).
+                        val dr = (dst shr 16) and 0xFF
+                        val dg = (dst shr 8) and 0xFF
+                        val db = dst and 0xFF
+                        val outA = alpha + (da * (255 - alpha)) / 255
+                        if (outA <= 0) continue
+                        fun mix(s: Int, dch: Int): Int =
+                            ((s * alpha + dch * da * (255 - alpha) / 255) / outA)
+                                .coerceIn(0, 255)
+                        out[idx] = (mix(tr, dr) shl 16) or (mix(tg, dg) shl 8) or
+                            mix(tb, db) or (outA shl 24)
+                    }
+                }
             }
         }
 

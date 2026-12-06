@@ -94,13 +94,22 @@ class CombinedSceneWidgetProvider : AppWidgetProvider() {
             private const val PREFS = "tier_bar_widget"
             private const val KEY = "scene_water_level_x1000"
             private const val KEY_HABIT = "scene_water_habit_name"
+            private const val KEY_AVG = "scene_water_avg3_x1000"
 
-            fun save(context: Context, level: Float?, habitName: String? = null) {
+            fun save(
+                context: Context,
+                level: Float?,
+                habitName: String? = null,
+                avgLevel: Float? = null
+            ) {
                 val v = if (level == null) -1
                         else (level * 1000).toInt().coerceIn(0, 1000)
+                val a = if (avgLevel == null) -1
+                        else (avgLevel * 1000).toInt().coerceIn(0, 1000)
                 context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                     .edit().apply {
                         putInt(KEY, v)
+                        putInt(KEY_AVG, a)
                         if (habitName != null) putString(KEY_HABIT, habitName)
                     }
                     .apply()
@@ -121,6 +130,13 @@ class CombinedSceneWidgetProvider : AppWidgetProvider() {
             fun load(context: Context): Float? {
                 val v = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                     .getInt(KEY, -1)
+                return if (v < 0) null else (v / 1000f).coerceIn(0f, 1f)
+            }
+
+            /** Last-known 3-day average glass level (null = none persisted). */
+            fun loadAvg(context: Context): Float? {
+                val v = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .getInt(KEY_AVG, -1)
                 return if (v < 0) null else (v / 1000f).coerceIn(0f, 1f)
             }
 
@@ -148,6 +164,7 @@ class CombinedSceneWidgetProvider : AppWidgetProvider() {
             var avg30 = 0.0
             var habitScreenCount = 0
             var waterLevel: Float? = null
+            var waterAvgLevel: Float? = null
             var waterHabitName: String? = null
             try {
                 val settings = SettingsRepository(appContext).settingsFlow.first()
@@ -166,6 +183,11 @@ class CombinedSceneWidgetProvider : AppWidgetProvider() {
                         // The habit the glass represents — the tap zone's
                         // deep link targets this habit's grid square.
                         waterHabitName = WaterGlass.primaryHabitName(
+                            db, settings.waterHabits, settings.waterDailyGoals
+                        )
+                        // 3-day average level for the glass's average ring
+                        // (same data, same clamping — see WaterGlass.avgLevelFor).
+                        waterAvgLevel = WaterGlass.avgLevelFor(
                             db, settings.waterHabits, settings.waterDailyGoals
                         )
                         val stats = computeTaskerStats(
@@ -195,7 +217,7 @@ class CombinedSceneWidgetProvider : AppWidgetProvider() {
             TierStateStore.save(appContext, tiers)
             // Persist the water level + habit name for the synchronous
             // rebind path.
-            WaterLevelStore.save(appContext, waterLevel, waterHabitName)
+            WaterLevelStore.save(appContext, waterLevel, waterHabitName, waterAvgLevel)
 
             // Guest figures — hash-gated provider pull (no-op when unchanged).
             // Overwrites the per-app entry: old art can never resurface.
@@ -209,7 +231,8 @@ class CombinedSceneWidgetProvider : AppWidgetProvider() {
             if (ids.isEmpty()) return
             for (id in ids) {
                 val views = buildRenderViews(
-                    appContext, tiers, mgr, intArrayOf(id), id, waterLevel
+                    appContext, tiers, mgr, intArrayOf(id), id, waterLevel,
+                    waterAvgLevel
                 )
                 mgr.updateAppWidget(id, views)
             }
@@ -232,7 +255,8 @@ class CombinedSceneWidgetProvider : AppWidgetProvider() {
             mgr: AppWidgetManager,
             ids: IntArray,
             widgetId: Int = ids.firstOrNull() ?: 0,
-            waterLevelOverride: Float? = null
+            waterLevelOverride: Float? = null,
+            waterAvgOverride: Float? = null
         ): RemoteViews {
             val kenga = cachedFigure(appContext, SceneFigureClient.App.KENGA)
             val octo = cachedFigure(appContext, SceneFigureClient.App.OCTO)
@@ -273,6 +297,9 @@ class CombinedSceneWidgetProvider : AppWidgetProvider() {
             // tap zone below can be bound from it (async refresh override,
             // else last persisted).
             val waterLevelFinal = waterLevelOverride ?: WaterLevelStore.load(appContext)
+            // 3-day average ring: same override-else-persisted resolution,
+            // so the synchronous rebind path paints the identical ring.
+            val waterAvgFinal = waterAvgOverride ?: WaterLevelStore.loadAvg(appContext)
             val layoutId = if (layoutFlip.getAndSet(!layoutFlip.get())) {
                 R.layout.widget_scene_combined_b
             } else {
@@ -366,6 +393,7 @@ class CombinedSceneWidgetProvider : AppWidgetProvider() {
             // Water glass level: resolved above (before the views build),
             // reused for the scene bitmap below.
             val waterLevel = waterLevelFinal
+            val waterAvgLevel = waterAvgFinal
 
             // Kenga's confidence (last-known zones count, no provider query):
             // ≥4 colored areas today -> he renders in front of the lizard.
@@ -382,7 +410,7 @@ class CombinedSceneWidgetProvider : AppWidgetProvider() {
                     buildScene(
                         appContext, tiers.monthTier, tiers.weekTier,
                         tiers.dayTier, aspect, tiers.dayPoints, id, kenga, octo,
-                        waterLevel, kengaInFront
+                        waterLevel, kengaInFront, waterAvgLevel
                     )
                 )
             }
@@ -607,7 +635,8 @@ class CombinedSceneWidgetProvider : AppWidgetProvider() {
             kenga: Bitmap?,
             octo: Bitmap?,
             waterLevel: Float? = null,
-            kengaInFront: Boolean = false
+            kengaInFront: Boolean = false,
+            waterAvgLevel: Float? = null
         ): Bitmap {
             val kHash = figureState[SceneFigureClient.App.KENGA]?.hash ?: ""
             val oHash = figureState[SceneFigureClient.App.OCTO]?.hash ?: ""
@@ -617,9 +646,15 @@ class CombinedSceneWidgetProvider : AppWidgetProvider() {
             // hash folds, hiding the water behind a cached frame).
             val waterKey = if (waterLevel == null) "n"
                 else "${(waterLevel * 1000).toInt().coerceIn(0, 1000)}"
+            // The 3-day average ring is part of the glass's pixels, so it
+            // gets its own labelled slot too — a changed average must
+            // never be served a cached frame with the old ring.
+            val avgKey = if (waterAvgLevel == null) "n"
+                else "${(waterAvgLevel * 1000).toInt().coerceIn(0, 1000)}"
             val key = "m${monthTier}w${weekTier}d${dayTier}" +
                 "p${dayPoints}a${(aspect * 10).toInt()}" +
                 "i${widgetId}k${kHash}o${oHash}g$waterKey" +
+                "v$avgKey" +
                 (if (kengaInFront) "f1" else "f0")
             backgroundCache[key]?.let { return it }
             if (backgroundCache.size > 8) backgroundCache.clear()
@@ -669,7 +704,7 @@ class CombinedSceneWidgetProvider : AppWidgetProvider() {
             //     like the guests tuck behind each other).
             WaterGlass.drawGlass(
                 canvas, context, w, h, baseline, waterLevel, paint,
-                waterGlassCache, waterFillCache
+                waterGlassCache, waterFillCache, waterAvgLevel
             )
             // Reserve the glass's width so the lizard never stands in it.
             val glassReserved = if (waterLevel != null)
