@@ -217,6 +217,47 @@ def _safe(callable_fn, *args):
         return None
 
 
+# Seconds → minutes for the four sleep-stage fields of dailySleepDTO, plus the
+# two scalar sleep-context fields. Mirrors exactly what garmin_import.py reads
+# out of the GDPR zip's sleepData.json (deepSleepSeconds, lightSleepSeconds,
+# remSleepSeconds, awakeSleepSeconds, avgRespiration, avgSleepStress) so the
+# live-captured values are on the same footing as the historical import.
+_SLEEP_STAGE_FIELDS = (
+    ("deepSleepSeconds", "deep_sleep_minutes"),
+    ("lightSleepSeconds", "light_sleep_minutes"),
+    ("remSleepSeconds", "rem_sleep_minutes"),
+    ("awakeSleepSeconds", "awake_minutes"),
+)
+
+
+def extract_sleep_stages(sleep_dto: Dict[str, Any]) -> Dict[str, Any]:
+    """Pull sleep-stage minutes + respiration / sleep stress out of dailySleepDTO.
+
+    Returns only the keys that are present and > 0, so a night without a given
+    stage simply leaves the cache value unset rather than writing a 0 (which
+    TailCue treats as "not measured" for these metrics).
+
+    Field names verified against the LIVE API (2026-12-07 probe), which differ
+    from the GDPR zip's names: the sleep DTO carries ``averageRespirationValue``
+    (the zip's sleepData.json calls it ``averageRespiration``). ``avgRespiration``
+    is still accepted as an alias in case a firmware build uses it.
+    """
+    out: Dict[str, Any] = {}
+    resp = sleep_dto.get("averageRespirationValue")
+    if resp is None:
+        resp = sleep_dto.get("avgRespiration")
+    if isinstance(resp, (int, float)) and resp > 0:
+        out["respiration_rate"] = int(round(float(resp)))
+    for src, dst in _SLEEP_STAGE_FIELDS:
+        secs = sleep_dto.get(src)
+        if isinstance(secs, (int, float)) and secs > 0:
+            out[dst] = int(secs) // 60
+    stress = sleep_dto.get("avgSleepStress")
+    if isinstance(stress, (int, float)) and stress > 0:
+        out["sleep_stress"] = int(stress)
+    return out
+
+
 def fetch_daily_metrics(client: Garmin, date_str: str) -> Dict[str, Any]:
     """
     Fetch all available health metrics for a single date.
@@ -232,6 +273,16 @@ def fetch_daily_metrics(client: Garmin, date_str: str) -> Dict[str, Any]:
         "hrv_last_night": None,
         "sleep_score": None,
         "sleep_duration_minutes": None,
+        # Sleep stages (minutes) + overnight respiration / sleep stress. These
+        # were previously ONLY available from a one-off GDPR zip import; the
+        # live get_sleep_data response carries the same seconds fields, so
+        # they are now captured continuously (no extra API call for stages).
+        "deep_sleep_minutes": None,
+        "light_sleep_minutes": None,
+        "rem_sleep_minutes": None,
+        "awake_minutes": None,
+        "respiration_rate": None,
+        "sleep_stress": None,
         "spo2_sleep": None,
         "spo2_daily": None,
         "fitness_age": None,
@@ -325,7 +376,24 @@ def fetch_daily_metrics(client: Garmin, date_str: str) -> Dict[str, Any]:
                 overall = scores.get("overall")
                 if isinstance(overall, dict) and overall.get("value") is not None:
                     metrics["sleep_score"] = int(overall["value"])
+            metrics.update(extract_sleep_stages(sleep_dto))
     time.sleep(INTER_REQUEST_DELAY)
+
+    # --- Respiration: average overnight breathing rate ---
+    # Only asked for when the sleep payload above did NOT already carry
+    # avgRespiration (saves one call per night on firmware that does include
+    # it). The dedicated endpoint is the fallback, never an override. Accept
+    # both the flat shape and the nested respirationSummary shape.
+    if metrics.get("respiration_rate") is None:
+        resp_data = _safe(client.get_respiration_data, date_str)
+        if isinstance(resp_data, dict):
+            # avgSleepRespirationValue = overnight average (what the GDPR import
+            # stored as RESPIRATION_RATE). Do NOT use avgWakingRespirationValue.
+            avg_resp = (resp_data.get("avgSleepRespirationValue")
+                        or resp_data.get("avgRespiration"))
+            if avg_resp is not None:
+                metrics["respiration_rate"] = int(round(float(avg_resp)))
+        time.sleep(INTER_REQUEST_DELAY)
 
     # --- HRV weekly average ---
     hrv_payload = _safe(client.get_hrv_data, date_str)
@@ -505,6 +573,59 @@ def backfill_spo2(dates: List[str]) -> int:
     if written:
         save_cache(cache)
     logger.info(f"spo2 backfill done: {written} night(s) written")
+    return 0
+
+
+def backfill_sleep(dates: List[str]) -> int:
+    """(Re)fetch sleep stages / respiration / sleep-stress for [dates] and merge.
+
+    Used to close the 2026-08-22..2026-12 gap: those six metrics were only ever
+    populated from a one-off GDPR zip import, so they stopped when that dump
+    was frozen. Costs one get_sleep_data + (if needed) one get_respiration_data
+    call per date. Only the stage keys are written, so every other metric on
+    the day is left untouched, and a night with no stage data changes nothing.
+    """
+    client = get_client()
+    cache = load_cache()
+    cache.setdefault("data", {})
+    written = 0
+    for date_str in dates:
+        day = cache["data"].get(date_str)
+        if day is None:
+            # No row at all: the regular fetch never covered this day. Create a
+            # minimal one so the stages have somewhere to land.
+            day = cache["data"][date_str] = {"date": date_str}
+        stages: Dict[str, Any] = {}
+        try:
+            sleep_data = client.get_sleep_data(date_str)
+            sleep_dto = sleep_data.get("dailySleepDTO") if isinstance(sleep_data, dict) else None
+            if isinstance(sleep_dto, dict):
+                stages.update(extract_sleep_stages(sleep_dto))
+        except Exception as e:  # keep going: one bad day must not stop the rest
+            logger.warning(f"sleep backfill {date_str}: get_sleep_data failed: {e}")
+        time.sleep(INTER_REQUEST_DELAY)
+        if "respiration_rate" not in stages:
+            try:
+                resp = client.get_respiration_data(date_str)
+                avg = None
+                if isinstance(resp, dict):
+                    avg = (resp.get("avgSleepRespirationValue")
+                           or resp.get("avgRespiration"))
+                if avg is not None:
+                    stages["respiration_rate"] = int(round(float(avg)))
+            except Exception as e:
+                logger.warning(f"sleep backfill {date_str}: get_respiration_data failed: {e}")
+            time.sleep(INTER_REQUEST_DELAY)
+        if stages:
+            day.update(stages)
+            written += 1
+            logger.info(f"sleep backfill {date_str}: {stages}")
+        else:
+            logger.info(f"sleep backfill {date_str}: no stage data")
+    if written:
+        cache.setdefault("metadata", {})["last_updated"] = datetime.datetime.now().isoformat()
+        save_cache(cache)
+    logger.info(f"sleep backfill done: {written} day(s) written")
     return 0
 
 
@@ -844,7 +965,24 @@ if __name__ == "__main__":
                              "given dates (default: last 7 days) and merge it "
                              "into the cache. No other metrics are touched and "
                              "the rate limiter is ignored (one sleep call/day).")
+    parser.add_argument("--backfill-sleep", nargs="*", metavar="YYYY-MM-DD",
+                        help="Only (re)fetch sleep stages + respiration + sleep "
+                             "stress for the given dates (default: last 7 days) "
+                             "and merge them into the cache. Existing values for "
+                             "other metrics are not touched.")
     args = parser.parse_args()
+
+    if args.backfill_sleep is not None:
+        dates = args.backfill_sleep or [
+            (datetime.date.today() - datetime.timedelta(days=i)).isoformat()
+            for i in range(7)
+        ]
+        try:
+            raise SystemExit(backfill_sleep(dates))
+        except TokenExpiredError as e:
+            logger.error(str(e))
+            logger.error("Run: . venv/bin/activate && python3 auth_bridge.py")
+            raise SystemExit(2)
 
     if args.backfill_spo2 is not None:
         dates = args.backfill_spo2 or [
