@@ -217,49 +217,68 @@ fun MapScreen(
     onNavigateBack: () -> Unit,
     onNavigateToStats: () -> Unit = {}
 ) {
-    // ── Force landscape while this screen is visible ────────────────────────
+    // ── Force landscape + immersive while this screen is visible ────────────
+    //
+    // OWNERSHIP (2026-12-05): this effect is the SINGLE owner of the system
+    // bars' visibility and of the window animation style while the map is on
+    // screen. It hides the bars on entry and shows them on dispose; nothing
+    // else (grid, activity) may call show()/hide() or touch windowAnimations
+    // — a second writer is what made the return trip racy for weeks.
+    //
+    // HOW THE BUG IS PREVENTED (not "timed around"):
+    // Compose's WindowInsetsHolder DROPS every plain onApplyWindowInsets while
+    // a system-bar animation is running and only commits the final value from
+    // onEnd — and only when that animation's durationMillis > 0. If a bar
+    // animation is cancelled mid-flight (by the rotation landing, by a second
+    // show(), by a relayout), the holder is left frozen on its last mid-frame:
+    // landscape insets (top=206, right=42) applied to a portrait window, i.e.
+    // the "top too high / grid shifted left" bug. Three racing show() calls
+    // (here, in HabitGridScreen, in MainActivity's watchdog) plus two
+    // orientation writes made which frame won a coin toss — hence
+    // "sometimes it happens, sometimes not".
+    //
+    // The deterministic fix is to make the hide/show transitions NOT animate
+    // at all for the lifetime of this screen: `windowAnimations = 0` makes
+    // WindowInsetsController apply the visibility change immediately, so
+    // there is no runningAnimation window in which a dispatch can be dropped
+    // and no onEnd whose duration can come back as 0. Insets therefore always
+    // reflect the real, current geometry, on entry AND on exit.
     val context = LocalContext.current
     DisposableEffect(Unit) {
         val activity = context as? Activity
         val previousOrientation = activity?.requestedOrientation
+        val window = activity?.window
+        // Disable window animations for the lifetime of this screen so the
+        // immersive enter/exit and the bar show/hide are applied without a
+        // WindowInsetsAnimation (restored verbatim on dispose).
+        val previousWindowAnimations = window?.attributes?.windowAnimations
+        window?.let {
+            it.attributes = it.attributes.apply { windowAnimations = 0 }
+        }
         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
 
         // ── Immersive mode: hide status bar, navigation bar, and clock ──
-        val window = activity?.window
         val insetsController = window?.let { WindowInsetsControllerCompat(it, it.decorView) }
         insetsController?.hide(WindowInsetsCompat.Type.systemBars())
         insetsController?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
 
         onDispose {
-            // ORDER MATTERS — and it is the OPPOSITE of what looks natural.
-            //
-            // ROOT CAUSE of the recurring "grid shifted left / pushed up
-            // after the map" bug (2026-11-23 → 2026-11-26): the system-bar
-            // re-appearance is a WindowInsetsANIMATION. Compose's
-            // WindowInsetsHolder ignores every plain onApplyWindowInsets while
-            // that animation is running (runningAnimation) and only commits
-            // the final value from onEnd — which it does ONLY when
-            // animation.durationMillis > 0. Showing the bars and rotating in
-            // the same frame started the bar animation in LANDSCAPE and then
-            // CANCELLED it with the rotation: onEnd arrived with duration 0,
-            // the final portrait insets were discarded, and Compose was left
-            // frozen on its last landscape onProgress frame (top=206,
-            // right=42 in a portrait window) until the app restarted.
-            //
-            // So: rotate FIRST, let the portrait layout fully land, and only
-            // THEN start the bar animation — entirely in portrait, where it
-            // runs to completion and Compose commits the real values.
             insetsController?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
             if (activity != null && previousOrientation != null) {
                 activity.requestedOrientation = previousOrientation
             }
-            // Wait for the rotation to settle (configuration change + relayout)
-            // before re-showing the bars. A frame callback alone fires before the
-            // rotation has landed, so use a short settle delay; idempotent.
-            val decor = window?.decorView
-            decor?.postDelayed({
-                insetsController?.show(WindowInsetsCompat.Type.systemBars())
-            }, 350L)
+            // Bars are restored SYNCHRONOUSLY: with windowAnimations == 0 the
+            // show() applies without an animation callback, so Compose never
+            // enters the "runningAnimation" state and cannot freeze on a
+            // mid-animation frame. No postDelayed, no settle window.
+            insetsController?.show(WindowInsetsCompat.Type.systemBars())
+            // Restore the theme's window animation style now that the
+            // non-animated show() above has been issued.
+            window?.let {
+                val attr = it.attributes
+                attr.windowAnimations = previousWindowAnimations ?: 0
+                it.attributes = attr
+            }
         }
     }
 

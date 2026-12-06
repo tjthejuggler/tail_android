@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -45,7 +46,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -211,6 +211,8 @@ import com.example.tail.ui.common.GhostSceneState
 import com.example.tail.ui.common.NotificationsDialog
 import com.example.tail.ui.common.QuickCaptureHistoryScreen
 import com.example.tail.ui.common.QuickTimestampEditorDialog
+import com.example.tail.ui.common.PlatformBarInsets
+import com.example.tail.ui.common.rememberPlatformBarInsets
 import com.example.tail.ui.common.RepeatIconButton
 import com.example.tail.ui.common.ScheduleBlock
 import com.example.tail.ui.common.ScheduleBlockDetailsDialog
@@ -874,46 +876,36 @@ fun HabitGridScreen(
     // active with at least one habit selected, and on the schedule screen
     // (the wide timeline benefits from the extra width); otherwise lock to
     // portrait.
-    // NOTE: We do NOT force portrait in onDispose here — when navigating to
-    // MapScreen, MapScreen owns orientation (landscape) and resetting on
-    // dispose would race with MapScreen's DisposableEffect. Each destination
-    // composable that cares about orientation sets it on entry.
+    //
+    // SINGLE WRITER (2026-12-05): this effect only speaks when the grid's OWN
+    // preference actually CHANGES (entering/leaving graph or schedule mode).
+    // It must NOT re-assert PORTRAIT on every grid entry: returning from the
+    // map already restores the previous orientation in MapScreen.onDispose,
+    // and a second requestedOrientation write in the same frame caused an
+    // extra config pass that raced the bar show — one of the three writers
+    // behind the "grid shifted left / pushed up" bug. Orientation is now
+    // owned by whoever changed it last: the map while it is on screen, this
+    // effect only when the user toggles graph/schedule mode.
     val allowLandscape = scheduleMode || (graphMode && graphSelectedHabits.isNotEmpty())
     val activity = context as? Activity
+    // Skip the initial composition: the orientation is already whatever the
+    // previous owner (manifest default, or MapScreen's restore) set it to.
+    var orientationOwned by remember { mutableStateOf(false) }
     LaunchedEffect(allowLandscape) {
+        if (!orientationOwned && !allowLandscape) return@LaunchedEffect
+        orientationOwned = true
         activity?.requestedOrientation = if (allowLandscape) {
             ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         } else {
             ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
     }
-
-    // The world-map screen hides the system bars (immersive) and rotates to
-    // landscape; make sure the bars are visible again whenever this screen
-    // is (re)entered. Idempotent when already shown.
-    //
-    // TIMING IS DELIBERATE (see MapScreen.onDispose for the full root-cause
-    // note): the bar re-appearance is a WindowInsets ANIMATION, and Compose's
-    // WindowInsetsHolder DROPS the final value if that animation is cancelled
-    // by the rotation landing mid-flight — which froze the grid on landscape
-    // insets (the "shifted left / pushed up" bug). Re-showing one frame after
-    // the grid composes restarted the animation BEFORE portrait had landed.
-    // Wait for the same settle window MapScreen uses, so the bar animation
-    // only ever runs in a stable portrait layout and completes cleanly.
-    DisposableEffect(Unit) {
-        val window = activity?.window
-        val insetsController = window?.let {
-            androidx.core.view.WindowInsetsControllerCompat(it, it.decorView)
-        }
-        val decor = window?.decorView
-        val showBars = Runnable {
-            insetsController?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
-            insetsController?.systemBarsBehavior =
-                androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
-        }
-        decor?.postDelayed(showBars, 400L)
-        onDispose { decor?.removeCallbacks(showBars) }
-    }
+    // System bars: NOT this screen's job any more. MapScreen hides them on
+    // entry and shows them again on dispose — synchronously and without a
+    // WindowInsetsAnimation (windowAnimations = 0 for the map's lifetime), so
+    // there is nothing left for a delayed re-show here to "fix". The old
+    // 400 ms show() was the SECOND of three racing bar-animation starters
+    // and is removed on purpose (see MapScreen's ownership note).
 
     // Schedule timeline refresh counter — bumped when the timestamp editor
     // (opened from a schedule event) closes, so the timeline reloads.
@@ -1500,6 +1492,21 @@ fun HabitGridScreen(
                 }
             }
     ) {
+    // ── REAL system-bar geometry, immune to Compose's inset-animation gating ──
+    //
+    // Compose's WindowInsetsHolder drops every insets dispatch while a bar
+    // animation is running and only commits from onEnd (durationMillis > 0).
+    // Leaving the map while the phone is physically LANDSCAPE makes the
+    // portrait rotation land during the map's bar-show animation; if that
+    // animation is cancelled the holder freezes on the bars-hidden landscape
+    // frame (top = 0) and the whole grid renders under the status bar —
+    // "everything shifted upwards". The platform's rootWindowInsets is
+    // updated by ViewRootImpl regardless of any animation, so every padding
+    // below is derived from it (see PlatformBarInsets). Orientation-proof by
+    // construction: whatever order the window rotates/composes in, the very
+    // next frame carries the true bar sizes.
+    val barInsets: PlatformBarInsets = rememberPlatformBarInsets()
+
     Scaffold(
         topBar = {
             Box {
@@ -1507,11 +1514,19 @@ fun HabitGridScreen(
             // the TopAppBar modifier itself — ghostGlassSquares panels must not
             // shift, or the neighbouring panels' lattice tiling overlaps/gaps
             // (grey/black seam lines).
+            //
+            // windowInsets = 0: the bar must NOT consume Compose's (possibly
+            // frozen) status-bar inset. It is padded with the live platform
+            // status-bar height instead, so its height always matches the bar
+            // that is actually on screen right now.
             TopAppBar(
-                modifier = Modifier.ghostGlassSquares(
-                    shimmerSweep = { shimmerSweep.value },
-                    shimmerDirection = { shimmerDirection.value }
-                ),
+                modifier = Modifier
+                    .padding(top = barInsets.top)
+                    .ghostGlassSquares(
+                        shimmerSweep = { shimmerSweep.value },
+                        shimmerDirection = { shimmerDirection.value }
+                    ),
+                windowInsets = WindowInsets(0, 0, 0, 0),
                 title = {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1718,12 +1733,37 @@ fun HabitGridScreen(
             )
             }
         },
-        snackbarHost = { SnackbarHost(snackbarHostState) }
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        // EXPLICIT, portrait-shaped content insets (2026-12-05, fix #2 of the
+        // "grid shifted left after the map" bug). The default
+        // contentWindowInsets is systemBars, whose paddingValues include the
+        // LEFT/RIGHT bar insets. On the return trip from the landscape map the
+        // Scaffold could keep the landscape RIGHT inset (~42px) in paddingValues
+        // after the window was already portrait again, so every row BELOW the
+        // top bar (location strip, tabs, grid) was padded on the right by the
+        // width of a navigation bar that no longer exists — the measured
+        // ~40px dead zone on the right edge and the "shifted left" grid.
+        //
+        // In this portrait-locked screen there is NEVER a horizontal system
+        // bar, and the TopAppBar already consumes the TOP inset. So the only
+        // inset the content ever needs is the BOTTOM one. Constraining it here
+        // makes a stale landscape value structurally impossible: a right/left
+        // inset can no longer reach the grid through paddingValues.
+        contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { paddingValues ->
+        // Top = whatever the TopAppBar measured (keeps content below it; the
+        // bar itself already carries the live status-bar padding).
+        // Bottom = the real, current navigation-bar inset from the PLATFORM
+        // (rootWindowInsets), never Compose's animation-gated holder and never
+        // cached from a previous orientation. Left/right = always 0 in portrait.
+        val contentPadding = PaddingValues(
+            top = paddingValues.calculateTopPadding(),
+            bottom = barInsets.bottom
+        )
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(paddingValues)
+                .padding(contentPadding)
                 .imePadding()
         ) {
             // ── Permission restore banner — after a reinstall / backup
@@ -2319,7 +2359,7 @@ fun HabitGridScreen(
         Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .statusBarsPadding()
+                .padding(top = barInsets.top)
                 .padding(top = 8.dp)
                 .clip(RoundedCornerShape(20.dp))
                 .background(MaterialTheme.colorScheme.tertiaryContainer)
