@@ -922,12 +922,31 @@ class HabitsRepository {
         sessions: Int,
         stamps: List<String> = emptyList(),
         stampsHandledByCaller: Boolean = false
+    ): HabitsDatabase = incrementHabitWithMinutesForDate(
+        uri, context, habitName, minutes, sessions, LocalDate.now(), stamps, stampsHandledByCaller
+    )
+
+    /**
+     * Date-aware variant of [incrementHabitWithMinutes]: the session lands on
+     * [date] instead of today. Used by the timer-session dialog (a session
+     * reviewed/entered for a past day, or a just-stopped timer whose end time
+     * the user adjusted). Verified + journaled; throws when it did not land.
+     */
+    suspend fun incrementHabitWithMinutesForDate(
+        uri: Uri,
+        context: Context,
+        habitName: String,
+        minutes: Int,
+        sessions: Int,
+        date: LocalDate,
+        stamps: List<String> = emptyList(),
+        stampsHandledByCaller: Boolean = false
     ): HabitsDatabase = withContext(Dispatchers.IO) {
         val increments = linkedMapOf<String, Int>()
         if (sessions > 0) increments[habitName] = sessions
         if (minutes > 0) increments[minutesKey(habitName)] = minutes
         incrementHabitSlotsForDate(
-            uri, context, increments, LocalDate.now(), stamps, stampsHandledByCaller
+            uri, context, increments, date, stamps, stampsHandledByCaller
         )
     }
 

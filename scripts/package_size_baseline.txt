@@ -12,4 +12,4 @@ app/src/main/java/com/example/tail/ui/common:22
 app/src/main/java/com/example/tail/ui/grid:31
 app/src/main/java/com/example/tail/ui/viewmodel:26
 app/src/main/java/com/example/tail/widget:59
-core-data/src/main/java/com/example/tail/data:45
+core-data/src/main/java/com/example/tail/data:48

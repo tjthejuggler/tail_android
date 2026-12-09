@@ -9,7 +9,7 @@ app/src/main/java/com/example/tail/ui/common/TimestampEditorDialog.kt:998
 app/src/main/java/com/example/tail/ui/grid/HabitGridChessSections.kt:2171
 app/src/main/java/com/example/tail/ui/grid/HabitGridDialogs.kt:1484
 app/src/main/java/com/example/tail/ui/grid/HabitGridEditSections.kt:1374
-app/src/main/java/com/example/tail/ui/grid/HabitGridScreen.kt:4931
+app/src/main/java/com/example/tail/ui/grid/HabitGridScreen.kt:5036
 app/src/main/java/com/example/tail/ui/grid/HabitGridScreenSections.kt:4965
 app/src/main/java/com/example/tail/ui/map/MapScreen.kt:3206
 app/src/main/java/com/example/tail/ui/meals/MealDetailScreen.kt:1172
@@ -17,9 +17,9 @@ app/src/main/java/com/example/tail/ui/settings/SettingsScreen.kt:3844
 app/src/main/java/com/example/tail/ui/stats/AppStatsScreen.kt:2511
 app/src/main/java/com/example/tail/ui/stats/GraphsScreen.kt:2474
 app/src/main/java/com/example/tail/ui/stats/StreakGraphPopup.kt:1083
-app/src/main/java/com/example/tail/ui/viewmodel/HabitViewModelData.kt:2215
+app/src/main/java/com/example/tail/ui/viewmodel/HabitViewModelData.kt:2298
 app/src/main/java/com/example/tail/ui/viewmodel/HabitViewModelGarmin.kt:1052
-app/src/main/java/com/example/tail/ui/viewmodel/HabitViewModelHabitConfig.kt:3419
+app/src/main/java/com/example/tail/ui/viewmodel/HabitViewModelHabitConfig.kt:3494
 app/src/main/java/com/example/tail/ui/viewmodel/HabitViewModel.kt:4625
 app/src/main/java/com/example/tail/ui/viewmodel/HabitViewModelMigrations.kt:1230
 app/src/main/java/com/example/tail/ui/viewmodel/HabitViewModelMovies.kt:1349
@@ -30,7 +30,7 @@ core-data/src/main/java/com/example/tail/data/backup/BackupManager.kt:1508
 core-data/src/main/java/com/example/tail/data/chess/ChessReadinessEngine.kt:958
 core-data/src/main/java/com/example/tail/data/chess/ChessReadinessStatsCalculator.kt:1149
 core-data/src/main/java/com/example/tail/data/HabitModels.kt:2214
-core-data/src/main/java/com/example/tail/data/HabitsRepository.kt:1255
+core-data/src/main/java/com/example/tail/data/HabitsRepository.kt:1470
 core-data/src/main/java/com/example/tail/data/location/LocationRepository.kt:1265
 core-data/src/main/java/com/example/tail/data/meal/VisionProcessingService.kt:1167
 core-data/src/main/java/com/example/tail/data/SettingsRepository.kt:2507

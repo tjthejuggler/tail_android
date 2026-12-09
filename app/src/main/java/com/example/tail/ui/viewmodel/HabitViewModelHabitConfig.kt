@@ -832,6 +832,81 @@ fun HabitViewModel.toggleCustomInput(habitName: String) {
 }
 
 /**
+ * Timer-session dialog submission (the "minutes + end time" review popup
+ * every timer habit uses): records ONE session of [minutes] ending at
+ * [endTime] ("HH:mm:ss") on [date] — the currently VIEWED day, today
+ * included. One submission = one session:
+ *
+ *  - +1 on the habit's own count (the session/fallback value),
+ *  - +N on the first-class `minutes:<habit>` slot,
+ *  - the stamp at [endTime] annotated with its minutes (timestamp editor /
+ *    daily schedule show them),
+ *
+ * exactly the layout the bubble-timer stop and combo-input paths persist.
+ * Feeds and every other increment side effect come from the regular
+ * [incrementHabit] pipeline; the minutes slot rides in the SAME atomic
+ * snapshot write (the weights-entry pattern — see [incrementCustomAmount]).
+ */
+fun HabitViewModel.saveTimerSession(
+    habitName: String,
+    minutes: Int,
+    endTime: String,
+    date: LocalDate = _selectedDate.value
+) {
+    if (minutes <= 0) return
+    val uriString = _settings.value.fileUri
+    if (uriString.isEmpty()) {
+        _errorMessage.value = "No file selected. Please pick a file in Settings."
+        return
+    }
+
+    val dateStr = dateString(date)
+
+    // Minutes-slot write FIRST (the weights-entry pattern): incrementHabit
+    // snapshots cachedPhoneDb and persists that snapshot, so the slot must
+    // already be in it for the single atomic write to carry both.
+    val countBefore = cachedPhoneDb[habitName]?.get(dateStr) ?: 0
+    cachedPhoneDb = habitsRepo.applyIncrementToDb(
+        cachedPhoneDb, minutesKey(habitName), minutes, date
+    )
+
+    // One submission = one session of N minutes, stamped at the END time
+    // (past days get the exact stamp too — it is the session's record).
+    incrementHabit(
+        habitName, 1,
+        recordTimestamp = true,
+        date = date,
+        stampTime = endTime
+    )
+
+    // incrementHabit early-returns WITHOUT persisting when the session count
+    // cannot change (max-1 already at 1, unchanged point tier) — persist the
+    // minutes slot ourselves in that case so it is not lost.
+    val countAfter = cachedPhoneDb[habitName]?.get(dateStr) ?: 0
+    if (countAfter == countBefore) {
+        viewModelScope.launch {
+            rebuildHabitList()
+            try {
+                habitsRepo.persistDatabase(Uri.parse(uriString), context, cachedPhoneDb)
+                HabitsDataChangedBus.emit()
+            } catch (e: Exception) {
+                _errorMessage.value = "Failed to save minutes for '$habitName': ${e.message}"
+            }
+        }
+    }
+
+    // Annotate the session's stamp with its minutes (timestamp editor shows
+    // per-entry minutes for minutes-primary habits).
+    viewModelScope.launch {
+        try {
+            timestampRepo.addMinutesAtTime(habitName, date, endTime, minutes)
+        } catch (e: Exception) {
+            Log.w("TimerSession", "Failed to annotate minutes at time for '$habitName': ${e.message}")
+        }
+    }
+}
+
+/**
  * Custom-input dialog submission. For ordinary habits the entered amount is
  * the increment on the habit's own count (the previous behaviour).
  *

@@ -3323,11 +3323,17 @@ class FloatingBubbleService : Service() {
     }
 
    /**
-    * Ends a habit-timer session ([habit]): stops the clock, records the
-     * minutes (+1 session for plain habits — a text-input habit's session
-     * comes from its input window instead) and then opens the habit's input
-     * window (text habits) before lingering out the increment flash.
-     */
+    * Ends a habit-timer session ([habit]) opened by a USER tap/long-press:
+    * stops the clock and opens the timer-session REVIEW dialog
+    * ([TimerSessionDialogActivity]) prefilled with the timer's result
+    * (elapsed minutes + stop time). The user adjusts either value or just
+    * hits Save — the dialog performs the verified write through the shared
+    * [writeTimerSession] path (the same write the automatic stop below
+    * still does for non-interactive stops).
+    *
+    * Text-input habits keep their own flow: their session comes from the
+    * input window instead (the minutes ride along through it).
+    */
     private fun stopHabitTimerAndFinish(habit: String) {
         val minutes = WidgetTimerStore.stopTimerAndComputeMinutes(this, habit)
         hideTimerChip()
@@ -3336,26 +3342,17 @@ class FloatingBubbleService : Service() {
             val isTextHabit = try {
                 habit in settingsRepo.settingsFlow.first().textInputHabits
             } catch (_: Exception) { false }
-            if (minutes > 0) {
-                writeMinutesToHabit(habit, minutes, if (isTextHabit) 0 else 1) {
+            if (isTextHabit) {
+                // Text habits: minutes-only write (sessions = 0 — the input
+                // window's confirm performs the session increment), then the
+                // input window, as before.
+                if (minutes > 0) {
+                    writeMinutesToHabit(habit, minutes, 0) {
+                        handler.post { scheduleLingerStop() }
+                    }
+                } else {
                     handler.post { scheduleLingerStop() }
                 }
-            } else {
-                handler.post {
-                    if (!isTextHabit) {
-                        Toast.makeText(
-                            this@FloatingBubbleService,
-                            "Timer stopped — under a minute, nothing recorded",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                    scheduleLingerStop()
-                }
-            }
-            // Take the user back to Tail: text-input habits get their input
-            // window (the confirm there performs the increment); plain
-            // habits were already incremented by the minutes write above.
-            if (isTextHabit) {
                 try {
                     startActivity(
                         Intent(this@FloatingBubbleService, WidgetInputActivity::class.java)
@@ -3366,7 +3363,55 @@ class FloatingBubbleService : Service() {
                     Log.w("FloatingBubbleService", "Input window failed: ${e.message}")
                     openTailApp()
                 }
+                return@launch
             }
+            // Plain timer habits: the review dialog owns the write now.
+            handler.post {
+                if (minutes <= 0) {
+                    Toast.makeText(
+                        this@FloatingBubbleService,
+                        "Timer stopped — under a minute, nothing recorded",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    scheduleLingerStop()
+                    return@post
+                }
+                val opened = openTimerSessionReview(habit, minutes)
+                if (!opened) {
+                    // Fallback: the review dialog could not be launched —
+                    // record the session directly so it is never lost.
+                    writeMinutesToHabit(habit, minutes, 1) {
+                        handler.post { scheduleLingerStop() }
+                    }
+                } else {
+                    scheduleLingerStop()
+                }
+            }
+        }
+    }
+
+    /**
+     * Opens the timer-session review dialog prefilled with the just-stopped
+     * timer's result. Returns false when the launch failed (caller falls
+     * back to a direct write so the session is never lost).
+     */
+    private fun openTimerSessionReview(habit: String, minutes: Int): Boolean {
+        return try {
+            val now = java.time.LocalTime.now()
+            startActivity(
+                Intent(this, TimerSessionDialogActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    .putExtra(TimerSessionDialogActivity.EXTRA_HABIT_NAME, habit)
+                    .putExtra(TimerSessionDialogActivity.EXTRA_MINUTES, minutes)
+                    .putExtra(
+                        TimerSessionDialogActivity.EXTRA_END_TIME,
+                        String.format(java.util.Locale.US, "%02d:%02d", now.hour, now.minute)
+                    )
+            )
+            true
+        } catch (e: Exception) {
+            Log.w("FloatingBubbleService", "Timer session review failed: ${e.message}")
+            false
         }
     }
 
@@ -3384,9 +3429,17 @@ class FloatingBubbleService : Service() {
         // stopSelf() that lands while it is still in flight.
         persistenceScope.launch {
             try {
-                val settings = settingsRepo.settingsFlow.first()
-                val uriStr = settings.fileUri
-                if (uriStr.isEmpty()) {
+                val today = LocalDate.now()
+                val now = HabitTimestampRepository.nowTime()
+                // Shared verified write (journal + feeds + stamp annotation) —
+                // see TimerSessionWriter.writeTimerSession, the one persist
+                // path for every timer-session write in the app.
+                val db = writeTimerSession(
+                    applicationContext,
+                    TimerSession(habitName = habit, minutes = minutes, date = today, endTime = now),
+                    sessions = sessions
+                )
+                if (db == null) {
                     Toast.makeText(
                         this@FloatingBubbleService,
                         "No habits file configured — minutes not saved",
@@ -3395,117 +3448,17 @@ class FloatingBubbleService : Service() {
                     return@launch
                 }
 
-                // Conditional feeds: capture the source's primary count
-                // BEFORE the write — the linked-habit feed below needs it for
-                // the "feed max1" cap (first increment of the day) and the
-                // "feed points" divider delta (points(before+amount) minus
-                // points(before)), exactly like HabitIncrementReceiver and
-                // JugCoachSessionReceiver.
-                var sourceCountBefore = -1
-                if (sessions > 0 && habit in settings.conditionalHabits) {
-                    sourceCountBefore = habitsRepo.loadDatabase(Uri.parse(uriStr), applicationContext)[habit]
-                        ?.get(LocalDate.now().toString()) ?: 0
-                }
-
-                // VERIFIED + JOURNALED write: throws when the session did not
-                // reach the file (no stamp is then recorded below). The stamp
-                // for the session rides along in the write-ahead journal, so a
-                // replay of a failed write still records it at this time.
-                val db = habitsRepo.incrementHabitWithMinutes(
-                    Uri.parse(uriStr), applicationContext, habit, minutes, sessions,
-                    stamps = if (sessions > 0) listOf(HabitTimestampRepository.nowTime()) else emptyList()
-                )
-
-                // Also increment any conditional linked habits — mirrors
-                // HabitIncrementReceiver / JugCoachSessionReceiver so a bubble
-                // timer session on a conditional source (e.g. "Juggle Fun")
-                // feeds its linked habits (e.g. "Juggle"). Feed semantics
-                // match the manual tap path: the session count is the source
-                // delta ("feed points" sources send their divider-applied
-                // POINTS delta, others the raw amount, with the "feed max1"
-                // cap on Points targets). Minutes-only writes (sessions = 0,
-                // text-input habits — their increment happens later in the
-                // input window, which has its own feed) feed nothing here.
-                if (sourceCountBefore >= 0) {
-                    val linkedHabits = settings.conditionalLinkedHabits[habit] ?: emptySet()
-                    val todayStr = LocalDate.now().toString()
-                    val feedPoints = habit in settings.conditionalFeedPointsHabits
-                    val sourceDivider = settings.habitDividers[habit] ?: 1
-                    for (linkedName in linkedHabits) {
-                        val valueKey = com.example.tail.data.effectiveConditionalLinkValueKey(
-                            settings.conditionalLinkValues, settings.secondaryValueHabits,
-                            settings.chessComHabitLinks, habit, linkedName
-                        )
-                        val targetKey = com.example.tail.data.conditionalLinkStorageKey(linkedName, valueKey)
-                        val linkAmount = settings.conditionalLinkAmounts[habit]?.get(linkedName) ?: 1
-                        val baseFeedAmount = com.example.tail.data.conditionalTapFeedAmount(
-                            sourceCountBefore, sessions, feedPoints, sourceDivider, linkAmount
-                        )
-                        // "Feed max1" cap: skip Points feeds when this source
-                        // already fed its 1 point today (primary/Points feeds only)
-                        val feedAmount = if (
-                            targetKey == linkedName &&
-                            habit in settings.conditionalFeedMaxOneHabits
-                        ) {
-                            com.example.tail.data.conditionalCappedFeedAmount(sourceCountBefore, baseFeedAmount)
-                        } else baseFeedAmount
-                        if (feedAmount == 0) continue
-                        // Respect the "max 1" cap on linked habits (primary/Points feeds only)
-                        if (targetKey == linkedName && linkedName in settings.maxOneHabits) {
-                            val currentCount = db[linkedName]?.get(todayStr) ?: 0
-                            if (currentCount >= 1) {
-                                Log.i("FloatingBubbleService", "Skipping linked increment for '$linkedName' — already at max 1")
-                                continue
-                            }
-                        }
-                        habitsRepo.incrementHabitForDate(
-                            Uri.parse(uriStr), applicationContext, targetKey, feedAmount, LocalDate.now(),
-                            stamps = if (targetKey == linkedName) listOf(HabitTimestampRepository.nowTime()) else emptyList()
-                        )
-                        HabitIncrementBus.emit(linkedName)
-                        Log.i("FloatingBubbleService", "Incremented linked habit '$linkedName' (conditional on '$habit', feeds $valueKey +$feedAmount)")
-
-                        // Record timestamp for the linked habit too — only
-                        // reached when the verified increment above did not
-                        // throw.
-                        try {
-                            HabitTimestampRepository(applicationContext).addTimestamp(linkedName)
-                        } catch (e: Exception) {
-                            Log.w("FloatingBubbleService", "Failed to record timestamp for linked '$linkedName': ${e.message}")
-                        }
-                    }
-                }
-
-                // Record the session in the timestamp store — same convention
-                // as every other timer-fed increment path (see
-                // HabitIncrementReceiver): one "HH:mm:ss" stamp at the stop
-                // time, with the session's minutes parked AT that stamp so the
-                // timestamp editor and the daily schedule view can show them.
-                // Reached only when incrementHabitWithMinutes above did NOT
-                // throw, i.e. the point is VERIFIED on disk — never a stamp
-                // without a point.
-                try {
-                    val tsRepo = HabitTimestampRepository(applicationContext)
-                    val today = LocalDate.now()
-                    val now = HabitTimestampRepository.nowTime()
-                    tsRepo.addTimestamps(habit, 1, today, now)
-                    tsRepo.addMinutesAtTime(habit, today, now, minutes)
-                } catch (e: Exception) {
-                    Log.w("FloatingBubbleService", "Failed to record timestamp for '$habit': ${e.message}")
-                }
-
                 // The save HAS landed here. Everything below is UI refresh:
                 // if the service is being torn down concurrently (bubble
                 // dismissed, trigger app left), these may fail — and that
                 // must NOT surface as "Failed to save minutes".
                 try {
-                    HabitIncrementBus.emit(habit)
                     HabitListWidgetProvider.refreshAll(applicationContext)
 
                     // Day totals straight from the just-saved state
-                    val today = dateString(LocalDate.now())
-                    val totalMinutes = db[secondaryValueKey(habit)]?.get(today) ?: minutes
-                    val totalSessions = db[habit]?.get(today) ?: sessions
+                    val todayStr = dateString(LocalDate.now())
+                    val totalMinutes = db[secondaryValueKey(habit)]?.get(todayStr) ?: minutes
+                    val totalSessions = db[habit]?.get(todayStr) ?: sessions
                     showIncrementFlash(habit, minutes, totalMinutes, sessions, totalSessions)
                 } catch (e: Exception) { /* UI-only — save already succeeded */ }
             } catch (e: Exception) {

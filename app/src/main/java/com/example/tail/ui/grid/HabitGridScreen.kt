@@ -267,6 +267,7 @@ import com.example.tail.ui.viewmodel.loadPillOptions
 import com.example.tail.ui.viewmodel.loadPillSuggestions
 import com.example.tail.ui.viewmodel.savePillLines
 import com.example.tail.ui.viewmodel.saveTextEntries
+import com.example.tail.ui.viewmodel.saveTimerSession
 import com.example.tail.ui.viewmodel.skipPendingSubtypeFeed
 import com.example.tail.ui.viewmodel.moveHabitDayInstances
 import com.example.tail.ui.viewmodel.moveMovieEntryTime
@@ -945,6 +946,10 @@ fun HabitGridScreen(
 
     val snackbarHostState = remember { SnackbarHostState() }
     var dialogHabit by remember { mutableStateOf<Habit?>(null) }
+    // Timer-session review dialog: the habit name while the "minutes + end
+    // time" popup should show. Opened for a PAST-day tap on a timer habit
+    // (the bubble timer handles today's tap — see handleHabitTap).
+    var timerSessionDialogHabit by remember { mutableStateOf<String?>(null) }
     // Combo-input popup: the combo habit name while the popup should show.
     var comboDialogHabit by remember { mutableStateOf<String?>(null) }
     // Subtype increment dialog state
@@ -1205,16 +1210,22 @@ fun HabitGridScreen(
             // Habit Timer feature: the tap starts the floating bubble timer
             // (with the habit's icon) INSTEAD of the normal behaviour — the
             // increment/input happens when the bubble is tapped to end the
-            // session.
-            isToday && habit.name in settings.habitTimerHabits -> {
-                if (android.provider.Settings.canDrawOverlays(context)) {
-                    com.example.tail.widget.startHabitTimerBubble(context, habit.name)
+            // session. On a PAST day the same tap opens the timer-session
+            // review dialog ("how many minutes / what end time?") instead —
+            // logging a forgotten session without starting a live timer.
+            habit.name in settings.habitTimerHabits -> {
+                if (isToday) {
+                    if (android.provider.Settings.canDrawOverlays(context)) {
+                        com.example.tail.widget.startHabitTimerBubble(context, habit.name)
+                    } else {
+                        android.widget.Toast.makeText(
+                            context,
+                            "Habit Timer needs the \"Display over other apps\" permission",
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
+                    }
                 } else {
-                    android.widget.Toast.makeText(
-                        context,
-                        "Habit Timer needs the \"Display over other apps\" permission",
-                        android.widget.Toast.LENGTH_LONG
-                    ).show()
+                    timerSessionDialogHabit = habit.name
                 }
             }
             habit.name in settings.mealHabits -> {
@@ -3320,6 +3331,46 @@ fun HabitGridScreen(
                 }
             },
             onDismiss = { dialogHabit = null }
+        )
+    }
+
+    // Timer-session review dialog ("minutes + end time") — opened by a
+    // PAST-day tap on a timer habit (see handleHabitTap). Empty minutes +
+    // noon: the user fills in how long the forgotten session was and when
+    // it ended; Save records one session through saveTimerSession. The
+    // bubble timer opens the SAME dialog prefilled with its own result.
+    timerSessionDialogHabit?.let { sessionHabit ->
+        val sessionDateLabel = selectedDate.format(
+            java.time.format.DateTimeFormatter.ofPattern("EEE d MMM")
+        )
+        TimerSessionDialog(
+            habitName = sessionHabit,
+            dateLabel = sessionDateLabel,
+            initialMinutes = 0,
+            initialHour24 = 12,
+            initialMinute = 0,
+            onSave = { minutes, hour, minute ->
+                viewModel.saveTimerSession(
+                    sessionHabit, minutes,
+                    endTime = com.example.tail.widget.timerSessionStamp(hour, minute),
+                    date = selectedDate
+                )
+                timerSessionDialogHabit = null
+                // Popup-gated increment: the lizard shimmer fires only now,
+                // when the session dialog is actually submitted.
+                lizardShimmerGen.intValue++
+                scheduleIncrementToast(
+                    habitName = sessionHabit,
+                    isToday = selectedDate == today,
+                    settings = settings,
+                    version = incrementToastVersionState,
+                    setHabit = { incrementToastHabit = it },
+                    setTimeless = { incrementToastIsTimeless = it },
+                    setOriginalTime = { incrementToastOriginalTime = it },
+                    scope = toastScope
+                )
+            },
+            onDismiss = { timerSessionDialogHabit = null }
         )
     }
 

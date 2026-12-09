@@ -501,6 +501,23 @@
             android:permission="android.permission.BIND_REMOTEVIEWS" />
 
         <!--
+            TimerSessionDialogActivity: transparent trampoline that shows the
+            timer-session review dialog (minutes + end time) when a habit
+            timer is stopped from the floating bubble. Opens prefilled with
+            the timer's result; Save writes the session through the shared
+            verified path. Same transparent/no-history contract as
+            WidgetInputActivity below.
+        -->
+        <activity
+            android:name=".widget.TimerSessionDialogActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:launchMode="singleTask"
+            android:theme="@style/Theme.Tail.Transparent" />
+
+        <!--
             WidgetInputActivity: transparent trampoline that shows the
             TextInputDialog when the user taps a text-input habit from the
             widget. Reuses Theme.Tail.Transparent so only the dialog is visible.
