@@ -136,6 +136,20 @@ fun MealDetailDialog(
     }
     val dayCalories = mealLogs.sumOf { it.calories }
 
+    // ── Autocomplete history for the AI input ──────────────────────────────
+    // Every AI-parsed/quick meal persists the exact text that was submitted
+    // as `voiceTranscript` (typed OR dictated). Those, with their timestamps,
+    // are what the suggestion engine ranks — recency-first, words-in-common.
+    val suggestionHistory = remember(allMealLogs) {
+        allMealLogs.mapNotNull { log ->
+            // Quick-logged meals carry no transcript — their user-typed TITLE
+            // is the description, so it is the suggestible text for those.
+            val text = log.voiceTranscript?.takeIf { it.isNotBlank() }
+                ?: log.title.takeIf { log.isManual && it.isNotBlank() }
+            text?.let { com.example.tail.data.TextSuggestionEngine.HistoryEntry(log.timestamp, it) }
+        }
+    }
+
     // ── Tag index across ALL logs (filtering spans full history) ─────────
     val tagIndex = remember(allMealLogs) {
         allMealLogs.flatMap { it.ingredientsDetected }
@@ -304,7 +318,9 @@ fun MealDetailDialog(
                 voiceError = voiceError,
                 voiceStatus = voiceStatus,
                 entryTimeMillis = entryTimeMillis,
-                onEntryTimeChange = { entryTimeMillis = it }
+                onEntryTimeChange = { entryTimeMillis = it },
+                suggestionHistory = suggestionHistory,
+                todayTexts = mealLogs.mapNotNull { it.voiceTranscript }
             )
 
             // ── Secondary capture actions: photos & quick log ─────────────
@@ -534,7 +550,11 @@ private fun AiInputCard(
     voiceStatus: String?,
     /** Timestamp the parsed meal will be logged at (adjustable via time chip). */
     entryTimeMillis: Long,
-    onEntryTimeChange: (Long) -> Unit
+    onEntryTimeChange: (Long) -> Unit,
+    /** Past meal descriptions (timestamp + text) for the in-app autocomplete. */
+    suggestionHistory: List<com.example.tail.data.TextSuggestionEngine.HistoryEntry> = emptyList(),
+    /** Descriptions already logged today — de-prioritised (not hidden) in the strip. */
+    todayTexts: List<String> = emptyList()
 ) {
     var showTimeWheel by remember { mutableStateOf(false) }
     val entryZdt = remember(entryTimeMillis) {
@@ -636,6 +656,16 @@ private fun AiInputCard(
                 maxLines = 4,
                 shape = RoundedCornerShape(12.dp),
                 textStyle = LocalTextStyle.current.copy(fontSize = 14.sp)
+            )
+            // In-app autocomplete: tap-to-fill chips from past descriptions.
+            // Shown even for an EMPTY box ("jumpstart": the most recent meals
+            // are one tap away the instant the dialog opens). A pick fills the
+            // box; the user edits + "Parse with AI" as normal.
+            com.example.tail.ui.common.TextSuggestionStrip(
+                query = text,
+                history = suggestionHistory,
+                todayTexts = todayTexts,
+                onPick = onTextChange
             )
             voiceError?.let {
                 Text(
