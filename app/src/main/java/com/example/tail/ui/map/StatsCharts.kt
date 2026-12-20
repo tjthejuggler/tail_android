@@ -297,10 +297,11 @@ fun TopPlaceRow(
     days: Int,
     maxDays: Int,
     accent: Color,
-    trailingLabel: String = "d"
+    trailingLabel: String = "d",
+    modifier: Modifier = Modifier
 ) {
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
     ) {

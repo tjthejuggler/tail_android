@@ -37,7 +37,9 @@ import com.example.tail.data.NotificationStore
 import com.example.tail.data.DatedEntryRepository
 import com.example.tail.data.DayStats
 import com.example.tail.data.HabitTimestampRepository
+import com.example.tail.data.ai.llmFallbackEndpoint
 import com.example.tail.data.location.LocationRepository
+import com.example.tail.data.location.PlaceEnrichmentLlm
 import com.example.tail.data.location.SecondaryLocation
 import com.example.tail.data.SubtypeDataRepository
 import com.example.tail.data.SubtypeTimedMigrator
@@ -476,6 +478,46 @@ fun HabitViewModel.getSecondaryLocationsForDate(date: LocalDate): List<Secondary
 /** Returns ALL secondary locations as a map of date-string → list. */
 fun HabitViewModel.getAllSecondaryLocations(): Map<String, List<SecondaryLocation>> =
     locationRepo.getAllSecondaryLocations()
+
+/**
+ * Instant, offline read of the LLM place-enrichment cache (label → clean
+ * city/town, country, continent). Never touches the network. Labels that
+ * have not been resolved yet are absent — the travel stats fall back to
+ * deterministic label parsing for those.
+ */
+fun HabitViewModel.getPlaceEnrichmentCached(): Map<String, PlaceEnrichmentLlm.EnrichedPlace> =
+    locationRepo.getPlaceEnrichmentCached()
+
+/** True while a background LLM place-enrichment run is in progress. */
+val HabitViewModel.placeEnrichmentInProgress: StateFlow<Boolean>
+    get() = locationRepo.enrichmentInProgress
+
+/**
+ * Kicks off the background LLM enrichment for every stored location label
+ * that is not cached yet, using the AI Assistant endpoint settings.
+ *
+ * NON-BLOCKING: returns immediately. Each finished batch is persisted and
+ * bumps [locationDataVersion], so a screen collecting that flow re-aggregates
+ * progressively instead of waiting on a blank loader. Single-flight: a second
+ * call while a run is in progress is a no-op. No-op when no LLM is configured.
+ *
+ * @param isCancelled polled between batches; remaining batches are skipped
+ *        when it returns true (the user left the screen).
+ */
+fun HabitViewModel.startPlaceEnrichment(isCancelled: () -> Boolean = { false }) {
+    val s = _settings.value
+    val config = PlaceEnrichmentLlm.Config(
+        baseUrl = s.aiAssistantBaseUrl,
+        apiKey = s.aiAssistantApiKey,
+        model = s.aiAssistantModel,
+        fallback = s.llmFallbackEndpoint()
+    )
+    if (!config.isConfigured) return
+    viewModelScope.launch {
+        runCatching { locationRepo.startPlaceEnrichment(config, isCancelled) }
+            .onFailure { Log.w("HabitViewModel", "Place enrichment failed: ${it.message}") }
+    }
+}
 
 /**
  * Logs the current GPS position as a secondary location for today.

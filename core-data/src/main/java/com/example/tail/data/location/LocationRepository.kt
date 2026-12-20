@@ -12,6 +12,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import java.time.LocalDate
 import java.util.Locale
@@ -45,6 +47,13 @@ private const val KEY_PREFERRED_AUTO_CANDIDATE_INDEX = "preferred_auto_candidate
  * Only unique labels are stored per day (duplicates are skipped).
  */
 private const val KEY_SECONDARY_LOCATIONS = "secondary_locations"
+/**
+ * JSON object of raw Geocoder label → {city, country, continent}, populated
+ * lazily by [LocationRepository.getPlaceEnrichment] via the user's LLM
+ * (see [PlaceEnrichmentLlm]). Each distinct label is resolved at most ONCE
+ * for the lifetime of the app; the map only ever grows.
+ */
+private const val KEY_PLACE_ENRICHMENT = "place_enrichment"
 
 /** Timeout for an active location request (millis). */
 private const val ACTIVE_FIX_TIMEOUT_MS = 15_000L
@@ -124,6 +133,12 @@ class LocationRepository(private val context: Context) {
     @Volatile private var cachedLocationMap: Map<String, String>? = null
     @Volatile private var cachedCoordsMap: Map<String, String>? = null
     @Volatile private var cachedSecondaryMap: Map<String, String>? = null
+    @Volatile private var cachedPlaceEnrichment: Map<String, PlaceEnrichmentLlm.EnrichedPlace>? = null
+    /** Single-flight guard: only one LLM enrichment run may be in progress app-wide. */
+    private val enrichmentMutex = Mutex()
+    /** True while an LLM enrichment run is in progress (drives the UI's "resolving…" hint). */
+    private val _enrichmentInProgress = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val enrichmentInProgress: kotlinx.coroutines.flow.StateFlow<Boolean> = _enrichmentInProgress
 
     init {
         seedDefaultIgnoredCountriesIfNeeded()
@@ -162,6 +177,78 @@ class LocationRepository(private val context: Context) {
     /** Returns all previously stored location labels (deduplicated, sorted). */
     fun getAllStoredLocations(): List<String> {
         return loadMap().values.distinct().sorted()
+    }
+
+    // ── LLM place enrichment (label → city/town, country, continent) ─────────
+
+    /**
+     * Returns the persistent cache of raw Geocoder label → clean place parts
+     * (see [PlaceEnrichmentLlm]) WITHOUT touching the network.
+     *
+     * Labels the LLM has not resolved yet (or when no endpoint is configured)
+     * are absent — callers fall back to the deterministic label parsing for
+     * those. Use [startPlaceEnrichment] to fill the gaps in the background.
+     */
+    fun getPlaceEnrichmentCached(): Map<String, PlaceEnrichmentLlm.EnrichedPlace> = loadPlaceEnrichment()
+
+    /**
+     * Kicks off (or joins) a background LLM enrichment run for every raw
+     * Geocoder label that is not cached yet.
+     *
+     * NON-BLOCKING by design: returns immediately with the current cache so
+     * the caller can render instantly. Each finished batch is persisted and
+     * bumps [dataVersion], so a screen collecting that flow re-aggregates
+     * progressively as answers arrive — never a blank "crunching…" screen.
+     *
+     * Single-flight: if a run is already in progress (another screen started
+     * it), this just returns the cache; the in-flight run will bump
+     * [dataVersion] itself. Every result — including a NEGATIVE one (label the
+     * LLM couldn't resolve) — is persisted, so nothing is ever queried twice.
+     *
+     * @param isCancelled polled between batches; when it returns true the
+     *        remaining batches are skipped (the user left the screen).
+     */
+    suspend fun startPlaceEnrichment(
+        config: PlaceEnrichmentLlm.Config,
+        isCancelled: () -> Boolean = { false }
+    ): Map<String, PlaceEnrichmentLlm.EnrichedPlace> {
+        val cached = loadPlaceEnrichment()
+        if (!config.isConfigured) return cached
+        if (_enrichmentInProgress.value) return cached
+        if (!enrichmentMutex.tryLock()) return cached
+        return try {
+            val labels = loadMap().values.toSet()
+            val pending = labels.count { it.isNotBlank() && it !in cached }
+            if (pending == 0) return cached
+            _enrichmentInProgress.value = true
+            try {
+                PlaceEnrichmentLlm.resolve(
+                    config = config,
+                    labels = labels,
+                    cached = cached,
+                    isCancelled = isCancelled,
+                    onBatchDone = { done, total, batch ->
+                        // Persist each batch the moment it lands and bump the
+                        // version so collectors re-aggregate with partial data.
+                        val merged = LinkedHashMap(loadPlaceEnrichment()).apply { putAll(batch) }
+                        savePlaceEnrichment(merged)
+                        Log.d(TAG, "Place enrichment batch $done/$total cached (+${batch.size} labels)")
+                    }
+                )
+            } finally {
+                _enrichmentInProgress.value = false
+            }
+            loadPlaceEnrichment()
+        } finally {
+            enrichmentMutex.unlock()
+        }
+    }
+
+    /** Drops every cached LLM place resolution (settings → "re-resolve places"). */
+    fun clearPlaceEnrichment() {
+        prefs.edit().remove(KEY_PLACE_ENRICHMENT).apply()
+        cachedPlaceEnrichment = emptyMap()
+        dataVersion.value++
     }
 
     /**
@@ -561,11 +648,15 @@ class LocationRepository(private val context: Context) {
         val region = addr.adminArea?.takeIf { it.isNotBlank() }
         val subAdmin = addr.subAdminArea?.takeIf { it.isNotBlank() }
         val locality = addr.locality?.takeIf { it.isNotBlank() }
-        val subLocality = addr.subLocality?.takeIf { it.isNotBlank() }
+        // subLocality is the usual source of numbered quarters ("17 Eylül") —
+        // gate it, and rank it AFTER featureName so a real place name wins.
+        val subLocality = addr.subLocality?.takeIf { it.isNotBlank() && looksLikePlaceName(it) }
         val feature = addr.featureName?.takeIf { it.isNotBlank() && looksLikePlaceName(it) }
 
         // Determine the best "place" name (most specific to least)
-        val placeOptions = listOfNotNull(locality, subLocality, feature, subAdmin)
+        val placeOptions = listOfNotNull(locality, feature, subLocality, subAdmin)
+            .map { it.trim() }
+            .filter { looksLikePlaceName(it) }
             .distinct()
 
         for (place in placeOptions) {
@@ -829,16 +920,15 @@ class LocationRepository(private val context: Context) {
         return formatAddress(addresses.firstOrNull())
     }
 
-    /** Heuristic: reject micro-locations like "Angel Yd", "12", "Unit 3". */
-    private fun looksLikePlaceName(name: String): Boolean {
-        if (name.length <= 2) return false
-        if (name.all { it.isDigit() }) return false
-        // Reject names that look like building/unit identifiers
-        val lower = name.lowercase()
-        val microPrefixes = listOf("unit ", "flat ", "suite ", "apt ", "room ")
-        if (microPrefixes.any { lower.startsWith(it) }) return false
-        return true
-    }
+    /**
+     * Heuristic: reject micro-locations and SUB-MUNICIPAL units so the stored
+     * label's first part is a real town, not a quarter. Delegates to the
+     * shared [PlaceNameRules] (numbered quarters like "17 Eylül" / "600 Evler",
+     * generic suffixes like "X Mahallesi", unit/flat/room prefixes, bare
+     * numbers). Also rejects "Angel Yd" style micro-addresses as before.
+     */
+    private fun looksLikePlaceName(name: String): Boolean =
+        PlaceNameRules.looksLikeSettlement(name) && !name.matches(Regex("^[A-Z]{1,2}\\d.*"))
 
     /**
      * Formats a known place name with the region and country from an Address.
@@ -856,17 +946,20 @@ class LocationRepository(private val context: Context) {
     /**
      * Formats an Address into the most specific "Place, Region, Country" string.
      * Fallback used when pickBestAddress doesn't find a good result.
-     * Priority for the "place" part: subLocality > locality > featureName > subAdminArea > adminArea.
+     * Priority for the "place" part: locality > subLocality > featureName >
+     * subAdminArea — and EVERY candidate must pass the settlement rules, so a
+     * numbered quarter in subLocality ("17 Eylül") can never outrank the real
+     * town sitting in locality ("Bursa").
      */
     private fun formatAddress(address: android.location.Address?): String? {
         if (address == null) return null
 
         val place = listOfNotNull(
-            address.subLocality?.takeIf { it.isNotBlank() },
-            address.locality?.takeIf { it.isNotBlank() },
-            address.featureName?.takeIf { it.isNotBlank() },
-            address.subAdminArea?.takeIf { it.isNotBlank() }
-        ).firstOrNull()
+            address.locality,
+            address.subLocality,
+            address.featureName,
+            address.subAdminArea
+        ).map { it.trim() }.firstOrNull { it.isNotBlank() && looksLikePlaceName(it) }
 
         val region = address.adminArea?.takeIf { it.isNotBlank() }
         val country = address.countryName?.takeIf { it.isNotBlank() }
@@ -944,6 +1037,48 @@ class LocationRepository(private val context: Context) {
             dataVersion.value++
             Log.d(TAG, "Removed location for $date")
         }
+    }
+
+    private fun loadPlaceEnrichment(): Map<String, PlaceEnrichmentLlm.EnrichedPlace> {
+        cachedPlaceEnrichment?.let { return it }
+        val json = prefs.getString(KEY_PLACE_ENRICHMENT, null) ?: return emptyMap()
+        return try {
+            val obj = JSONObject(json)
+            val raw = obj.keys().asSequence().associateWith { key ->
+                PlaceEnrichmentLlm.EnrichedPlace.fromJson(obj.getJSONObject(key))
+            }
+            // Self-heal: entries cached before the settlement rules existed may
+            // carry a quarter as the "city" ("17 Eylül"). Drop the city so the
+            // deterministic label parsing handles those days, and drop the
+            // whole entry when nothing useful remains so the next background
+            // run re-asks the LLM for the real town.
+            var changed = false
+            val cleaned = LinkedHashMap<String, PlaceEnrichmentLlm.EnrichedPlace>(raw.size)
+            for ((label, place) in raw) {
+                val city = place.city
+                if (city != null && !PlaceNameRules.looksLikeSettlement(city)) {
+                    changed = true
+                    val fixed = place.copy(city = null)
+                    if (!fixed.isEmpty) cleaned[label] = fixed
+                } else {
+                    cleaned[label] = place
+                }
+            }
+            if (changed) savePlaceEnrichment(cleaned)
+            cachedPlaceEnrichment = cleaned
+            cleaned
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to parse place enrichment: ${e.message}")
+            emptyMap()
+        }
+    }
+
+    private fun savePlaceEnrichment(map: Map<String, PlaceEnrichmentLlm.EnrichedPlace>) {
+        val obj = JSONObject()
+        for ((label, place) in map) obj.put(label, place.toJson())
+        prefs.edit().putString(KEY_PLACE_ENRICHMENT, obj.toString()).apply()
+        cachedPlaceEnrichment = map
+        dataVersion.value++
     }
 
     private fun removeCoords(date: LocalDate) {

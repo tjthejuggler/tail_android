@@ -79,9 +79,9 @@ fun LlmFallbackSettingsSection(
         Text("🛟 Emergency Backup LLM", fontWeight = FontWeight.Bold, fontSize = 16.sp)
         Text(
             text = "Used by EVERY AI feature (assistant chat, meal photos, meal text, " +
-                "teaching, option descriptions, water hardness) — but ONLY when the " +
-                "primary endpoint for that feature is down, rate limited, or otherwise " +
-                "failing. A working primary is never bypassed.",
+                "teaching, option descriptions, water hardness, map place resolution) — " +
+                "but ONLY when the primary endpoint for that feature is down, rate " +
+                "limited, or otherwise failing. A working primary is never bypassed.",
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

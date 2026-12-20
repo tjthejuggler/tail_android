@@ -70,7 +70,10 @@ fun AiAssistantSettingsSection(
         Text(
             text = "Describe habit database changes in natural language; the assistant " +
                 "proposes exact edits, you confirm, and a backup is saved before anything " +
-                "is touched. Open the chat with the 🤖 button in the top bar.",
+                "is touched. Open the chat with the 🤖 button in the top bar.\n\n" +
+                "This LLM is ALSO used behind the scenes for: resolving the city/town, " +
+                "country and continent of new map locations (Travel Stats), looking up " +
+                "tap-water hardness for new places, and generating option descriptions.",
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

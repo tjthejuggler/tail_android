@@ -603,7 +603,12 @@ private fun TailApp(
             composable(ROUTE_MAP_STATS) {
                 MapStatsScreen(
                     viewModel = viewModel,
-                    onNavigateBack = { navController.popBackStack() }
+                    onNavigateBack = { navController.popBackStack() },
+                    onNavigateToDate = { date ->
+                        // Jump to the date on the main grid, popping back to grid first
+                        viewModel.navigateToDate(date)
+                        navController.popBackStack(ROUTE_GRID, inclusive = false)
+                    }
                 )
             }
             composable(ROUTE_SETTINGS) {
