@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -93,7 +94,8 @@ fun StatChip(
     value: String,
     label: String,
     accent: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    labelFontSize: TextUnit = 10.sp
 ) {
     Column(
         modifier = modifier
@@ -111,8 +113,9 @@ fun StatChip(
         Text(
             text = label,
             color = DimColor,
-            fontSize = 10.sp,
-            maxLines = 1
+            fontSize = labelFontSize,
+            maxLines = 1,
+            textAlign = TextAlign.Center
         )
     }
 }

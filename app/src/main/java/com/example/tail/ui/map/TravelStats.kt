@@ -262,7 +262,31 @@ data class PeriodStat(
     val continentFirsts: List<PlaceVisit> = emptyList(),
     /** Displacements whose arrival day falls in this period, biggest first. */
     val hops: List<HopStat> = emptyList(),
-    val distanceKm: Double = 0.0
+    val distanceKm: Double = 0.0,
+    /** Running total of distinct countries visited as of the end of this period. */
+    val countriesTotal: Int = 0,
+    /** Running total of distinct cities / towns visited as of the end of this period. */
+    val citiesTotal: Int = 0,
+    /** Running total of distinct continents reached as of the end of this period. */
+    val continentsTotal: Int = 0,
+    /** Distinct countries seen in this period (any visit, not only firsts). */
+    val countriesVisited: Int = 0,
+    /** Distinct cities / towns seen in this period (any visit, not only firsts). */
+    val citiesVisited: Int = 0,
+    /** Distinct continents seen in this period (any visit, not only firsts). */
+    val continentsVisited: Int = 0,
+    /** The distinct countries seen this period — powers the Visited bar popup. */
+    val countryVisits: List<PlaceVisit> = emptyList(),
+    /** The distinct cities / towns seen this period. */
+    val cityVisits: List<PlaceVisit> = emptyList(),
+    /** The distinct continents seen this period. */
+    val continentVisits: List<PlaceVisit> = emptyList(),
+    /** Every country first-visited up to and including this period. */
+    val countryCumulative: List<PlaceVisit> = emptyList(),
+    /** Every city / town first-visited up to and including this period. */
+    val cityCumulative: List<PlaceVisit> = emptyList(),
+    /** Every continent reached up to and including this period. */
+    val continentCumulative: List<PlaceVisit> = emptyList()
 ) {
     val newCountries: Int get() = countryFirsts.size
     val newCities: Int get() = cityFirsts.size
@@ -315,6 +339,13 @@ data class TravelStatsData(
     val longestStayPlace: String?,
     val northernmost: CoordsExtreme?,
     val southernmost: CoordsExtreme?,
+    /** Distinct countries visited per continent, e.g. {"Europe": 12}. */
+    val countriesByContinent: Map<String, Int> = emptyMap(),
+    /** Tracked days whose known position was north / south of the equator. */
+    val daysNorthernHemisphere: Int = 0,
+    val daysSouthernHemisphere: Int = 0,
+    /** Hemisphere flips between consecutive coord days (equator crossings). */
+    val equatorCrossings: Int = 0,
     /**
      * true when the LLM place enrichment contributed at least one city or
      * continent for the current data — the UI shows a small note so the user
@@ -442,6 +473,13 @@ fun computeTravelStats(
     }
     val allDates = placeByDate.keys.toList()
 
+    // ── Hemisphere stats (days with a known latitude) ─────────────────────
+    var daysNorth = 0
+    var daysSouth = 0
+    for (p in placeByDate.values) {
+        p.lat?.let { if (it >= 0.0) daysNorth++ else daysSouth++ }
+    }
+
     // ── First/last visits + days spent ────────────────────────────────────
     val countryFirst = HashMap<String, LocalDate>()
     val cityFirst = HashMap<String, LocalDate>()
@@ -509,6 +547,20 @@ fun computeTravelStats(
         hopsByMonth.getOrPut(monthKey(to)) { mutableListOf() }.add(hop)
         hopsByYear.getOrPut(to.year) { mutableListOf() }.add(hop)
         if (km > (biggestHop?.km ?: 0.0)) biggestHop = hop
+    }
+
+    // ── Equator crossings ─────────────────────────────────────────────────
+    // Sign flips of latitude between consecutive coord days; the straight
+    // line between the two days is assumed to cross when they differ.
+    var equatorCrossings = 0
+    var prevSouth = false
+    var hemiStarted = false
+    for (d in coordDates) {
+        val lat = coordsByDate[d]?.first ?: continue
+        val south = lat < 0.0
+        if (hemiStarted && south != prevSouth) equatorCrossings++
+        prevSouth = south
+        hemiStarted = true
     }
 
     // ── Period series (zero-filled buckets, details attached) ─────────────
@@ -580,6 +632,85 @@ fun computeTravelStats(
         }
         for ((k, hops) in hopsByKey) {
             byKey[k]?.let { byKey[k] = it.copy(hops = hops.sortedByDescending { it.km }) }
+        }
+        // Master first-visit records for resolving "seen" keys into full
+        // popup entries (carries country / continent / coords per place).
+        val countryByName = countryFirst.keys.associateWith { name ->
+            val meta = countryMeta[name]
+            PlaceVisit(name, countryFirst[name] ?: LocalDate.EPOCH,
+                continent = meta?.continent, lat = meta?.lat, lon = meta?.lon)
+        }
+        val cityByKey = cityFirst.keys.associateWith { key ->
+            val (name, country) = cityPieces(key)
+            val meta = cityMeta[key]
+            PlaceVisit(name, cityFirst[key] ?: LocalDate.EPOCH,
+                country = country ?: meta?.country, continent = meta?.continent,
+                lat = meta?.lat, lon = meta?.lon)
+        }
+        val continentByName = continentFirst.keys.associateWith { name ->
+            val meta = continentMeta[name]
+            PlaceVisit(name, continentFirst[name] ?: LocalDate.EPOCH,
+                lat = meta?.lat, lon = meta?.lon)
+        }
+
+        // Distinct places SEEN in each period (every day in the bucket
+        // counts, not only first-time arrivals) — powers the "Visited" tab
+        // and its bar popup. Cities keep the "City|Country" keying. The
+        // value is the FIRST day the place was seen inside this bucket:
+        // placeByDate is chronological, so putIfAbsent records the earliest
+        // in-period date, which is what the popup shows and sorts by (not
+        // the first-ever visit, which belongs to the New/Cumulative tabs).
+        val countriesSeen = HashMap<Int, HashMap<String, LocalDate>>()
+        val citiesSeen = HashMap<Int, HashMap<String, LocalDate>>()
+        val continentsSeen = HashMap<Int, HashMap<String, LocalDate>>()
+        for ((d, p) in placeByDate) {
+            val k = keyOfDate(d)
+            if (k !in byKey) continue
+            p.country?.let { countriesSeen.getOrPut(k) { HashMap() }.putIfAbsent(it, d) }
+            p.city?.let {
+                citiesSeen.getOrPut(k) { HashMap() }.putIfAbsent("$it|${p.country ?: ""}", d)
+            }
+            p.continent?.let { continentsSeen.getOrPut(k) { HashMap() }.putIfAbsent(it, d) }
+        }
+
+        // Running totals + cumulative place lists power the "Cumulative"
+        // tab — everything first-visited up to and including each bucket.
+        // The firsts already attached to each PeriodStat carry full
+        // metadata, so accumulation is a straight merge keyed like above.
+        val cumCountries = LinkedHashMap<String, PlaceVisit>()
+        val cumCities = LinkedHashMap<String, PlaceVisit>()
+        val cumContinents = LinkedHashMap<String, PlaceVisit>()
+        var tCountries = 0
+        var tCities = 0
+        var tContinents = 0
+        for (k in keys.sorted()) {
+            val s = byKey[k] ?: continue
+            tCountries += s.newCountries
+            tCities += s.newCities
+            tContinents += s.newContinents
+            for (rec in s.countryFirsts) cumCountries[rec.name] = rec
+            for (rec in s.cityFirsts) cumCities["${rec.name}|${rec.country ?: ""}"] = rec
+            for (rec in s.continentFirsts) cumContinents[rec.name] = rec
+            byKey[k] = s.copy(
+                countriesTotal = tCountries, citiesTotal = tCities, continentsTotal = tContinents,
+                countriesVisited = countriesSeen[k]?.size ?: 0,
+                citiesVisited = citiesSeen[k]?.size ?: 0,
+                continentsVisited = continentsSeen[k]?.size ?: 0,
+                // Visited entries carry the in-period first date (metadata
+                // from the master record; date overridden per bucket).
+                countryVisits = countriesSeen[k]?.mapNotNull { (name, day) ->
+                    countryByName[name]?.let { it.copy(firstVisit = day) }
+                } ?: emptyList(),
+                cityVisits = citiesSeen[k]?.mapNotNull { (key, day) ->
+                    cityByKey[key]?.let { it.copy(firstVisit = day) }
+                } ?: emptyList(),
+                continentVisits = continentsSeen[k]?.mapNotNull { (name, day) ->
+                    continentByName[name]?.let { it.copy(firstVisit = day) }
+                } ?: emptyList(),
+                countryCumulative = cumCountries.values.toList(),
+                cityCumulative = cumCities.values.toList(),
+                continentCumulative = cumContinents.values.toList()
+            )
         }
         return byKey.values.sortedBy { it.sortKey }
     }
@@ -680,6 +811,12 @@ fun computeTravelStats(
         }
         .sortedWith(compareByDescending<PlaceDays> { it.days }.thenBy { it.name })
 
+    // Distinct countries visited per continent (for the countries-per-
+    // continent leaderboard). Unresolvable continents land in "Other".
+    val countriesByContinent = countryDays.keys
+        .groupingBy { countryMeta[it]?.continent ?: "Other" }
+        .eachCount()
+
     return TravelStatsData(
         daysTracked = allDates.size,
         firstDate = allDates.firstOrNull(),
@@ -701,6 +838,10 @@ fun computeTravelStats(
         longestStayPlace = longestStayPlace,
         northernmost = north,
         southernmost = south,
+        countriesByContinent = countriesByContinent,
+        daysNorthernHemisphere = daysNorth,
+        daysSouthernHemisphere = daysSouth,
+        equatorCrossings = equatorCrossings,
         usedLlmEnrichment = usedEnrichment
     )
 }

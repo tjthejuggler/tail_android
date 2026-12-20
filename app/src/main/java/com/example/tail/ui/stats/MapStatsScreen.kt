@@ -89,11 +89,27 @@ private val CitiesColor = Color(0xFFFF8A65)     // orange
 private val ContinentsColor = Color(0xFFBA68C8) // purple
 private val DistanceColor = Color(0xFF81C784)   // green
 
+// Chart-mode variants — same hue family per kind, three luminances so
+// New (light) / Visited (mid) / Cumulative (deep) reads at a glance.
+private val TotalCountriesColor = Color(0xFF1565C0)    // deep blue
+private val TotalCitiesColor = Color(0xFFD84315)       // deep orange
+private val TotalContinentsColor = Color(0xFF7B1FA2)   // deep purple
+private val VisitedCountriesColor = Color(0xFF29B6F6)  // mid blue
+private val VisitedCitiesColor = Color(0xFFFF7043)     // mid orange
+private val VisitedContinentsColor = Color(0xFFAB47BC) // mid purple
+
+// Hemisphere split-bar accents (blue = north, amber = south).
+private val HemiNorthColor = Color(0xFF4FC3F7)
+private val HemiSouthColor = Color(0xFFFFB74D)
+
 private val STATS_DATE_FMT = DateTimeFormatter.ofPattern("MMM d, yyyy")
 private val MONTH_FMT = DateTimeFormatter.ofPattern("MMM yyyy")
 
 /** How many leaderboard rows are visible before "Show all" expands the list. */
 private const val COLLAPSED_ROWS = 8
+
+/** UN members + observers — denominator for the "% of world visited" stat. */
+private const val WORLD_COUNTRY_COUNT = 195
 
 /** Noun used everywhere for the city-level stat — covers cities, towns and villages. */
 private const val CITY_NOUN_SINGULAR = "city/town"
@@ -111,6 +127,15 @@ private enum class StatsRange(val label: String, val years: Int?) {
     FIVE_YEARS("5Y", 5),
     TEN_YEARS("10Y", 10),
     ALL("All", null)
+}
+
+/**
+ * What the three place charts plot: first-time places per period (NEW),
+ * distinct places seen in each period (VISITED, any visit counts) or the
+ * running all-time total as of each period (CUMULATIVE).
+ */
+private enum class ChartMode(val label: String) {
+    NEW("New"), VISITED("Visited"), CUMULATIVE("Cumulative")
 }
 
 /** Sort order of the bar-detail place lists. Chronological is the default. */
@@ -134,10 +159,12 @@ private data class DistancePopup(
 ) : PeriodPopup
 
 /**
- * Travel & map statistics screen: charts of new countries / cities & towns /
- * continents and distance traveled over a selectable, pannable time range
- * (1M / 1Y / 5Y / 10Y / All), expandable leaderboards of most-visited
- * places, and assorted records (longest stay, biggest hop, lat extremes).
+ * Travel & map statistics screen: three place charts (countries, cities &
+ * towns, continents) switchable between New / Visited / Cumulative modes,
+ * distance traveled, all over a selectable, pannable time range (1M / 1Y /
+ * 5Y / 10Y / All), expandable leaderboards of most-visited places,
+ * countries-per-continent, hemisphere split, discovery pace, and assorted
+ * records (longest stay, biggest hop, lat extremes).
  *
  * Tapping a bar opens the list of places behind it (chronological by
  * default, switchable to A–Z); tapping a place opens a detail popup with
@@ -159,6 +186,8 @@ fun MapStatsScreen(
 ) {
     var stats by remember { mutableStateOf<TravelStatsData?>(null) }
     var range by remember { mutableStateOf(StatsRange.ONE_YEAR) }
+    // Which chart tab is active — New / Visited / Cumulative.
+    var chartMode by remember { mutableStateOf(ChartMode.NEW) }
     // Yearly vs monthly granularity — only honoured for 5Y/10Y/All ranges.
     var yearlyGranularity by remember { mutableStateOf(false) }
     // How many buckets the visible window is shifted back from the newest
@@ -328,9 +357,10 @@ fun MapStatsScreen(
                     )
                     StatChip(
                         value = data.totalCities.toString(),
-                        label = "Cities & Towns",
+                        label = "City/Town",
                         accent = CitiesColor,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f),
+                        labelFontSize = 8.sp
                     )
                     StatChip(
                         value = data.totalContinents.toString(),
@@ -370,29 +400,76 @@ fun MapStatsScreen(
                     )
                 }
 
+                // ── Chart-mode tabs (New / Visited / Cumulative) ──────────
+                Spacer(modifier = Modifier.height(6.dp))
+                SegmentedControl(
+                    options = ChartMode.entries.map { it.label },
+                    selectedIndex = ChartMode.entries.indexOf(chartMode),
+                    onSelect = {
+                        chartMode = ChartMode.entries[it]
+                        dismissPopups()
+                    }
+                )
+
                 // ── Charts ────────────────────────────────────────────────
                 Spacer(modifier = Modifier.height(6.dp))
+                // The three place charts share their per-kind tap handlers;
+                // which fields they read depends on the selected tab.
+                val (countriesY, citiesY, continentsY) = when (chartMode) {
+                    ChartMode.NEW -> Triple(
+                        { p: PeriodStat -> p.newCountries.toFloat() },
+                        { p: PeriodStat -> p.newCities.toFloat() },
+                        { p: PeriodStat -> p.newContinents.toFloat() }
+                    )
+                    ChartMode.VISITED -> Triple(
+                        { p: PeriodStat -> p.countriesVisited.toFloat() },
+                        { p: PeriodStat -> p.citiesVisited.toFloat() },
+                        { p: PeriodStat -> p.continentsVisited.toFloat() }
+                    )
+                    ChartMode.CUMULATIVE -> Triple(
+                        { p: PeriodStat -> p.countriesTotal.toFloat() },
+                        { p: PeriodStat -> p.citiesTotal.toFloat() },
+                        { p: PeriodStat -> p.continentsTotal.toFloat() }
+                    )
+                }
                 ChartSection(
-                    title = "🗺 New countries",
-                    caption = "First-time countries discovered per $unitWord",
+                    title = when (chartMode) {
+                        ChartMode.NEW -> "🗺 New countries"
+                        ChartMode.VISITED -> "🗺 Countries visited"
+                        ChartMode.CUMULATIVE -> "🗺 Countries total"
+                    },
+                    caption = when (chartMode) {
+                        ChartMode.NEW -> "First-time countries discovered per $unitWord"
+                        ChartMode.VISITED -> "Distinct countries seen in each $unitWord"
+                        ChartMode.CUMULATIVE -> "Total distinct countries as of each $unitWord"
+                    },
                     chartId = "countries",
                     visible = visible,
                     labels = labels,
-                    barColor = CountriesColor,
+                    barColor = when (chartMode) {
+                        ChartMode.NEW -> CountriesColor
+                        ChartMode.VISITED -> VisitedCountriesColor
+                        ChartMode.CUMULATIVE -> TotalCountriesColor
+                    },
                     axisTextSize = axisSize,
-                    valueOf = { it.newCountries.toFloat() },
+                    valueOf = countriesY,
                     selectedChart = selectedChart,
                     selectedIndex = selectedIndex,
                     canPan = canPan,
                     onPan = onPan,
                     onTap = { idx ->
                         val p = visible.getOrNull(idx)
-                        if (p != null && p.countryFirsts.isNotEmpty()) {
+                        val entries = when (chartMode) {
+                            ChartMode.NEW -> p?.countryFirsts
+                            ChartMode.VISITED -> p?.countryVisits
+                            ChartMode.CUMULATIVE -> p?.countryCumulative
+                        }
+                        if (p != null && !entries.isNullOrEmpty()) {
                             selectedChart = "countries"; selectedIndex = idx
                             placeSort = PlaceSort.CHRONOLOGICAL
                             popup = PlacesPopup(
-                                title = periodTitle(range, useYearly, p) + " · ${p.newCountries} new",
-                                entries = p.countryFirsts
+                                title = periodTitle(range, useYearly, p) + popupSuffix(chartMode, entries.size),
+                                entries = entries
                             )
                         } else {
                             dismissPopups()
@@ -400,26 +477,43 @@ fun MapStatsScreen(
                     }
                 )
                 ChartSection(
-                    title = "🏙 New $CITY_NOUN_PLURAL",
-                    caption = "First-time $CITY_NOUN_PLURAL discovered per $unitWord",
+                    title = when (chartMode) {
+                        ChartMode.NEW -> "🏙 New $CITY_NOUN_PLURAL"
+                        ChartMode.VISITED -> "🏙 $CITY_NOUN_PLURAL visited"
+                        ChartMode.CUMULATIVE -> "🏙 $CITY_NOUN_PLURAL total"
+                    },
+                    caption = when (chartMode) {
+                        ChartMode.NEW -> "First-time $CITY_NOUN_PLURAL discovered per $unitWord"
+                        ChartMode.VISITED -> "Distinct $CITY_NOUN_PLURAL seen in each $unitWord"
+                        ChartMode.CUMULATIVE -> "Total distinct $CITY_NOUN_PLURAL as of each $unitWord"
+                    },
                     chartId = "cities",
                     visible = visible,
                     labels = labels,
-                    barColor = CitiesColor,
+                    barColor = when (chartMode) {
+                        ChartMode.NEW -> CitiesColor
+                        ChartMode.VISITED -> VisitedCitiesColor
+                        ChartMode.CUMULATIVE -> TotalCitiesColor
+                    },
                     axisTextSize = axisSize,
-                    valueOf = { it.newCities.toFloat() },
+                    valueOf = citiesY,
                     selectedChart = selectedChart,
                     selectedIndex = selectedIndex,
                     canPan = canPan,
                     onPan = onPan,
                     onTap = { idx ->
                         val p = visible.getOrNull(idx)
-                        if (p != null && p.cityFirsts.isNotEmpty()) {
+                        val entries = when (chartMode) {
+                            ChartMode.NEW -> p?.cityFirsts
+                            ChartMode.VISITED -> p?.cityVisits
+                            ChartMode.CUMULATIVE -> p?.cityCumulative
+                        }
+                        if (p != null && !entries.isNullOrEmpty()) {
                             selectedChart = "cities"; selectedIndex = idx
                             placeSort = PlaceSort.CHRONOLOGICAL
                             popup = PlacesPopup(
-                                title = periodTitle(range, useYearly, p) + " · ${p.newCities} new",
-                                entries = p.cityFirsts
+                                title = periodTitle(range, useYearly, p) + popupSuffix(chartMode, entries.size),
+                                entries = entries
                             )
                         } else {
                             dismissPopups()
@@ -427,26 +521,43 @@ fun MapStatsScreen(
                     }
                 )
                 ChartSection(
-                    title = "🌐 New continents",
-                    caption = "First-time continents reached per $unitWord",
+                    title = when (chartMode) {
+                        ChartMode.NEW -> "🌐 New continents"
+                        ChartMode.VISITED -> "🌐 Continents visited"
+                        ChartMode.CUMULATIVE -> "🌐 Continents total"
+                    },
+                    caption = when (chartMode) {
+                        ChartMode.NEW -> "First-time continents reached per $unitWord"
+                        ChartMode.VISITED -> "Distinct continents seen in each $unitWord"
+                        ChartMode.CUMULATIVE -> "Total continents reached as of each $unitWord"
+                    },
                     chartId = "continents",
                     visible = visible,
                     labels = labels,
-                    barColor = ContinentsColor,
+                    barColor = when (chartMode) {
+                        ChartMode.NEW -> ContinentsColor
+                        ChartMode.VISITED -> VisitedContinentsColor
+                        ChartMode.CUMULATIVE -> TotalContinentsColor
+                    },
                     axisTextSize = axisSize,
-                    valueOf = { it.newContinents.toFloat() },
+                    valueOf = continentsY,
                     selectedChart = selectedChart,
                     selectedIndex = selectedIndex,
                     canPan = canPan,
                     onPan = onPan,
                     onTap = { idx ->
                         val p = visible.getOrNull(idx)
-                        if (p != null && p.continentFirsts.isNotEmpty()) {
+                        val entries = when (chartMode) {
+                            ChartMode.NEW -> p?.continentFirsts
+                            ChartMode.VISITED -> p?.continentVisits
+                            ChartMode.CUMULATIVE -> p?.continentCumulative
+                        }
+                        if (p != null && !entries.isNullOrEmpty()) {
                             selectedChart = "continents"; selectedIndex = idx
                             placeSort = PlaceSort.CHRONOLOGICAL
                             popup = PlacesPopup(
-                                title = periodTitle(range, useYearly, p) + " · ${p.newContinents} new",
-                                entries = p.continentFirsts
+                                title = periodTitle(range, useYearly, p) + popupSuffix(chartMode, entries.size),
+                                entries = entries
                             )
                         } else {
                             dismissPopups()
@@ -507,6 +618,94 @@ fun MapStatsScreen(
                     expandedSections = expandedSections,
                     onPlaceTap = { openPlaceDetail(placeKey(it.name, PlaceKind.CONTINENT), it.name) }
                 )
+                if (data.countriesByContinent.isNotEmpty()) {
+                    StatsSectionCard(title = "🗺 Countries per continent") {
+                        val ranked = data.countriesByContinent.entries.sortedByDescending { it.value }
+                        val maxCount = ranked.first().value
+                        ranked.forEachIndexed { i, entry ->
+                            TopPlaceRow(
+                                rank = i + 1,
+                                name = entry.key,
+                                days = entry.value,
+                                maxDays = maxCount,
+                                accent = CountriesColor,
+                                trailingLabel = "countries"
+                            )
+                        }
+                    }
+                }
+
+                // ── Hemispheres ───────────────────────────────────────────
+                val hemiTotal = data.daysNorthernHemisphere + data.daysSouthernHemisphere
+                if (hemiTotal > 0 || data.equatorCrossings > 0) {
+                    StatsSectionCard(title = "🧭 Hemispheres") {
+                        if (hemiTotal > 0) {
+                            val northFrac = data.daysNorthernHemisphere.toFloat() / hemiTotal
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .background(DividerColor, RoundedCornerShape(3.dp))
+                            ) {
+                                Box(Modifier.weight(northFrac).height(6.dp).background(HemiNorthColor))
+                                Box(Modifier.weight(1f - northFrac).height(6.dp).background(HemiSouthColor))
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            StatRow(
+                                "🔵 North of equator",
+                                "${data.daysNorthernHemisphere} d (${(northFrac * 100).roundToInt()}%)"
+                            )
+                            StatRow(
+                                "🟠 South of equator",
+                                "${data.daysSouthernHemisphere} d (${((1f - northFrac) * 100).roundToInt()}%)"
+                            )
+                        }
+                        if (data.equatorCrossings > 0) {
+                            StatRow(
+                                "Equator crossings",
+                                data.equatorCrossings.toString(),
+                                valueColor = GoldValue
+                            )
+                        }
+                    }
+                }
+
+                // ── Discovery pace ────────────────────────────────────────
+                StatsSectionCard(title = "🚀 Discovery pace") {
+                    data.monthly.maxByOrNull { it.newCities + it.newCountries }?.let { m ->
+                        val n = m.newCities + m.newCountries
+                        if (n > 0) {
+                            StatRow(
+                                "Busiest discovery month",
+                                "$n new — ${LocalDate.of(m.sortKey / 12, m.sortKey % 12 + 1, 1).format(MONTH_FMT)}",
+                                valueColor = GoldValue
+                            )
+                        }
+                    }
+                    data.yearly.maxByOrNull { it.newCities + it.newCountries }?.let { y ->
+                        val n = y.newCities + y.newCountries
+                        if (n > 0) {
+                            StatRow(
+                                "Best discovery year",
+                                "$n new — ${y.sortKey}",
+                                valueColor = GreenValue
+                            )
+                        }
+                    }
+                    val activeMonths = data.monthly.count { it.newCities > 0 || it.newCountries > 0 }
+                    if (activeMonths > 0) {
+                        val avg = (data.totalCountries + data.totalCities).toFloat() / activeMonths
+                        StatRow("Avg new places / active month", String.format("%.1f", avg))
+                    }
+                    if (data.totalCountries > 0) {
+                        val pct = data.totalCountries * 100f / WORLD_COUNTRY_COUNT
+                        StatRow(
+                            "World's countries visited",
+                            "${data.totalCountries} (${String.format("%.0f", pct)}%)",
+                            valueColor = GoldValue
+                        )
+                    }
+                }
 
                 // ── Records ───────────────────────────────────────────────
                 StatsSectionCard(title = "📜 Records") {
@@ -675,6 +874,13 @@ private fun detailIndexForPopup(data: TravelStatsData?): Map<String, PlaceDetail
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
+/** Popup-title suffix per chart mode: "· 2 new" / "· 5 visited" / "· 12 total". */
+private fun popupSuffix(mode: ChartMode, count: Int): String = when (mode) {
+    ChartMode.NEW -> " · $count new"
+    ChartMode.VISITED -> " · $count visited"
+    ChartMode.CUMULATIVE -> " · $count total"
+}
+
 /** Human title for a tapped bucket, e.g. "Aug 2024" / "2024" / "Aug 14, 2026". */
 private fun periodTitle(range: StatsRange, useYearly: Boolean, p: PeriodStat): String = when {
     range == StatsRange.ONE_MONTH ->
@@ -703,11 +909,11 @@ private fun ChartSection(
     valueOf: (PeriodStat) -> Float,
     valueFormatter: (Float) -> String = { it.roundToInt().toString() },
     axisTextSize: TextUnit = 11.sp,
-    selectedChart: String?,
-    selectedIndex: Int?,
-    canPan: Boolean,
-    onPan: (Int) -> Unit,
-    onTap: (Int) -> Unit
+    selectedChart: String? = null,
+    selectedIndex: Int? = null,
+    canPan: Boolean = false,
+    onPan: (Int) -> Unit = {},
+    onTap: (Int) -> Unit = {}
 ) {
     StatsSectionCard(title = title) {
         Text(
