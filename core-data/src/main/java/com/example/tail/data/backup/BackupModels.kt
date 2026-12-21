@@ -215,6 +215,7 @@ data class SettingsSection(
     val cameraHabits: List<String> = emptyList(),
     val appLinks: Map<String, String> = emptyMap(),
     val habitAppAssociations: Map<String, List<String>> = emptyMap(),
+    val habitLinkAssociations: Map<String, List<String>> = emptyMap(),
     val habitLongPressActions: Map<String, String> = emptyMap(),
     val habitLongPressUrls: Map<String, String> = emptyMap(),
     val habitLongPressUrlApps: Map<String, String> = emptyMap(),

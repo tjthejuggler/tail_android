@@ -1849,6 +1849,7 @@ fun HabitViewModel.renameHabit(oldName: String, newName: String) {
                 weightsExerciseDefaults = settings.weightsExerciseDefaults.replaceKey(oldName, newName),
                 cameraHabits = settings.cameraHabits.replaceElement(oldName, newName),
                 habitAppAssociations = settings.habitAppAssociations.replaceKey(oldName, newName),
+                habitLinkAssociations = settings.habitLinkAssociations.replaceKey(oldName, newName),
                 habitLongPressActions = settings.habitLongPressActions.replaceKey(oldName, newName),
                 habitLongPressUrls = settings.habitLongPressUrls.replaceKey(oldName, newName),
                 habitLongPressUrlApps = settings.habitLongPressUrlApps.replaceKey(oldName, newName),
@@ -1929,6 +1930,7 @@ fun HabitViewModel.renameHabit(oldName: String, newName: String) {
             settingsRepo.saveWeightsExerciseDefaults(newSettings.weightsExerciseDefaults)
             settingsRepo.saveCameraHabits(newSettings.cameraHabits)
             settingsRepo.saveHabitAppAssociations(newSettings.habitAppAssociations)
+            settingsRepo.saveHabitLinkAssociations(newSettings.habitLinkAssociations)
             settingsRepo.saveHabitLongPressActions(newSettings.habitLongPressActions)
             settingsRepo.saveHabitLongPressUrls(newSettings.habitLongPressUrls)
             settingsRepo.saveHabitLongPressUrlApps(newSettings.habitLongPressUrlApps)

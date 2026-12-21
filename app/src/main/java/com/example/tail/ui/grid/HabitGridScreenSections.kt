@@ -686,148 +686,8 @@ internal fun AssociatedAppRow(
             fontSize = 10.sp,
             modifier = Modifier.weight(1f)
         )
-        // Up button
-        Button(
-            onClick = onMoveUp,
-            enabled = index > 0,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = Color(0xFF1A2A3A),
-                disabledContainerColor = Color(0xFF1A1A1A)
-            ),
-            modifier = Modifier.size(24.dp),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
-        ) {
-            Text("▲", fontSize = 8.sp, color = if (index > 0) Color(0xFF66CCFF) else Color(0xFF555555))
-        }
-        Spacer(modifier = Modifier.width(2.dp))
-        // Down button
-        Button(
-            onClick = onMoveDown,
-            enabled = index < totalCount - 1,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = Color(0xFF1A2A3A),
-                disabledContainerColor = Color(0xFF1A1A1A)
-            ),
-            modifier = Modifier.size(24.dp),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
-        ) {
-            Text("▼", fontSize = 8.sp, color = if (index < totalCount - 1) Color(0xFF66CCFF) else Color(0xFF555555))
-        }
-        Spacer(modifier = Modifier.width(2.dp))
-        // Remove button
-        Button(
-            onClick = onRemove,
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A1A00)),
-            modifier = Modifier.size(24.dp),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
-        ) {
-            Text("✕", fontSize = 9.sp, color = Color(0xFFFF6644))
-        }
-    }
-}
-
-/**
- * Dialog shown when long-pressing a habit that has multiple associated apps.
- * Lists the apps in their defined order; tapping one launches it.
- */
-
-
-@Composable
-internal fun AssociatedAppLauncherDialog(
-    habitName: String,
-    /** Association entries — plain package names and/or encoded shortcut entries. */
-    entries: List<String>,
-    onLaunch: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val context = LocalContext.current
-    val pm = context.packageManager
-
-    Dialog(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
-                .padding(16.dp)
-        ) {
-            Text(
-                text = habitName,
-                color = Color(0xFFFFAA00),
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "Select an app to open",
-                color = Color(0xFF888888),
-                fontSize = 11.sp
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 400.dp)
-            ) {
-                lazyItems(entries) { entry ->
-                    val shortcut = remember(entry) { parseShortcutEntry(entry) }
-                    val pkg = shortcut?.first ?: entry
-                    val label = remember(entry) {
-                        try { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }
-                        catch (e: Exception) { pkg }
-                    }
-                    val shortcutLabel = remember(entry) {
-                        shortcut?.let { (p, id) ->
-                            findShortcutInfo(context, p, id)?.label
-                                ?: if (id.startsWith(ACTIVITY_ID_PREFIX)) id.substringAfterLast('.') else id
-                        }
-                    }
-                    val iconBitmap = remember(entry) {
-                        try { drawableToBitmapForDialog(pm.getApplicationIcon(pkg)) }
-                        catch (e: Exception) { null }
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onLaunch(pkg) }
-                            .padding(vertical = 6.dp, horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (iconBitmap != null) {
-                            Image(
-                                bitmap = iconBitmap.asImageBitmap(),
-                                contentDescription = label,
-                                modifier = Modifier.size(32.dp)
-                            )
-                        } else {
-                            Box(modifier = Modifier.size(32.dp))
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = if (shortcut != null) "⚡ ${shortcutLabel ?: shortcut.second}" else label,
-                                color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                text = if (shortcut != null)
-                                           "$pkg · ${if (isActivityEntry(entry)) "activity" else "shortcut"}"
-                                       else pkg,
-                                color = Color(0xFF888888), fontSize = 10.sp
-                            )
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
-            ) {
-                TextButton(onClick = onDismiss) {
-                    Text("Cancel", color = Color(0xFF888888))
-                }
-            }
-        }
+        // ▲ ▼ ✕ — shared with the link association rows
+        ReorderRemoveButtons(index, totalCount, onRemove, onMoveUp, onMoveDown)
     }
 }
 
@@ -1099,7 +959,7 @@ internal fun LongPressActionSection(
         com.example.tail.data.LONG_PRESS_CAMERA -> "Camera"
         com.example.tail.data.LONG_PRESS_DETAILS -> "Meal Details"
         com.example.tail.data.LONG_PRESS_URL -> "URL"
-        else -> "App"
+        else -> "Apps & links"
     }
 
     val actionDesc = when (currentAction) {
@@ -1108,7 +968,7 @@ internal fun LongPressActionSection(
         com.example.tail.data.LONG_PRESS_URL ->
             if (currentUrl.isNotBlank()) "Opens ${currentUrl.take(40)}"
             else "Opens a link — set the URL below"
-        else -> "Launches associated app"
+        else -> "Launches associated apps and links"
     }
 
     Spacer(modifier = Modifier.height(6.dp))
@@ -1139,7 +999,7 @@ internal fun LongPressActionSection(
                         com.example.tail.data.LONG_PRESS_CAMERA -> "Camera"
                         com.example.tail.data.LONG_PRESS_DETAILS -> "Meal Details"
                         com.example.tail.data.LONG_PRESS_URL -> "URL"
-                        else -> "App"
+                        else -> "Apps & links"
                     }
                     DropdownMenuItem(
                         text = { Text(label) },
@@ -2164,6 +2024,12 @@ internal fun EditModeControlBar(
     onRemoveAppAssociation: (String, String) -> Unit = { _, _ -> },
     /** Called when the user reorders an app association (habitName, fromIndex, toIndex). */
     onMoveAppAssociation: (String, Int, Int) -> Unit = { _, _, _ -> },
+    // ── Habit Link Association ───────────────────────────────────────────────
+    // Rendered through a single content slot (like githubContent /
+    // pcWidgetContent) rather than four extra arguments: EditBarHost and this
+    // function are both close to the JVM's 64 KB method-size limit.
+    /** Rendered right after the app association list (see LinkAssociationSection). */
+    linkAssociationContent: @Composable () -> Unit = {},
     // ── Widget Trigger parameters ──────────────────────────────────────────
     /** Habits that have the "Use Widget" feature enabled. */
     widgetTriggerHabits: Set<String> = emptySet(),
@@ -3221,6 +3087,13 @@ internal fun EditModeControlBar(
                             )
                         }
                     }
+
+                    // ── Link Association section ──────────────────────────────
+                    // The sibling of app association: links (YouTube videos,
+                    // web pages, deep links) opened on long-press. Lives in
+                    // LinkAssociationSection.kt, together with its add dialog.
+                    Spacer(modifier = Modifier.height(6.dp))
+                    linkAssociationContent()
 
                     // ── Use Widget (app-triggered bubble) ─────────────────────
                     // When enabled with a trigger app selected, the floating

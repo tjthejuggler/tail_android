@@ -1846,6 +1846,16 @@ data class AppSettings(
      */
     val habitAppAssociations: Map<String, List<String>> = emptyMap(),
 
+    /**
+     * Maps habit name → ordered list of links (normalized URIs — https links
+     * as well as app deep links) associated with that habit. The sibling of
+     * [habitAppAssociations]: on long-press, a habit whose only association is
+     * one link opens it directly (YouTube links open in the YouTube app);
+     * several apps and/or links open the launcher popup. Like app
+     * associations, these augment an existing habit rather than adding a cell.
+     */
+    val habitLinkAssociations: Map<String, List<String>> = emptyMap(),
+
     // ── Long-press action settings ──────────────────────────────────────────
     /**
      * Maps habit name → long-press action string (one of [LONG_PRESS_APP],

@@ -980,6 +980,7 @@ class BackupManager(
         settingsRepo.saveCameraHabits(s.cameraHabits.toSet())
         settingsRepo.saveAppLinks(s.appLinks)
         settingsRepo.saveHabitAppAssociations(s.habitAppAssociations)
+        settingsRepo.saveHabitLinkAssociations(s.habitLinkAssociations)
         settingsRepo.saveHabitLongPressActions(s.habitLongPressActions)
         settingsRepo.saveHabitLongPressUrls(s.habitLongPressUrls)
         settingsRepo.saveHabitLongPressUrlApps(s.habitLongPressUrlApps)
@@ -1454,6 +1455,7 @@ class BackupManager(
         cameraHabits = s.cameraHabits.toList(),
         appLinks = s.appLinks,
         habitAppAssociations = s.habitAppAssociations,
+        habitLinkAssociations = s.habitLinkAssociations,
         habitLongPressActions = s.habitLongPressActions,
         habitLongPressUrls = s.habitLongPressUrls,
         habitLongPressUrlApps = s.habitLongPressUrlApps,

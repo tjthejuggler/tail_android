@@ -345,6 +345,8 @@ private val KEY_CAMERA_HABITS = stringSetPreferencesKey("camera_habits")
 private val KEY_APP_LINKS = stringPreferencesKey("app_links")
 // Habit app association keys — stored as "habitName\x00pkg1,pkg2,pkg3|||habitName\x00pkg1" pairs
 private val KEY_HABIT_APP_ASSOCIATIONS = stringPreferencesKey("habit_app_associations")
+// Habit link association keys — stored as "habitName\x00url1\nurl2|||habitName\x00url" pairs
+private val KEY_HABIT_LINK_ASSOCIATIONS = stringPreferencesKey("habit_link_associations")
 // Habit long-press action keys — stored as "habitName\x00action|||habitName\x00action" pairs
 private val KEY_HABIT_LONG_PRESS_ACTIONS = stringPreferencesKey("habit_long_press_actions")
 // Habit long-press URL keys — stored as "habitName\x00url|||habitName\x00url" pairs
@@ -1388,6 +1390,7 @@ class SettingsRepository(private val context: Context) {
             cameraHabits = prefs[KEY_CAMERA_HABITS] ?: emptySet(),
             appLinks = decodeFileUriMap(prefs[KEY_APP_LINKS] ?: ""),
             habitAppAssociations = decodeSubtypesMap(prefs[KEY_HABIT_APP_ASSOCIATIONS] ?: ""),
+            habitLinkAssociations = decodeLinkAssociations(prefs[KEY_HABIT_LINK_ASSOCIATIONS] ?: ""),
             habitLongPressActions = decodeFileUriMap(prefs[KEY_HABIT_LONG_PRESS_ACTIONS] ?: ""),
             habitLongPressUrls = decodeFileUriMap(prefs[KEY_HABIT_LONG_PRESS_URLS] ?: ""),
             habitLongPressUrlApps = decodeFileUriMap(prefs[KEY_HABIT_LONG_PRESS_URL_APPS] ?: ""),
@@ -2410,6 +2413,11 @@ class SettingsRepository(private val context: Context) {
     /** Saves the map of habit name → ordered list of associated app package names. */
     suspend fun saveHabitAppAssociations(associations: Map<String, List<String>>) {
         context.dataStore.edit { prefs -> prefs[KEY_HABIT_APP_ASSOCIATIONS] = encodeSubtypesMap(associations) }
+    }
+
+    /** Saves the map of habit name → ordered list of associated links (normalized URIs). */
+    suspend fun saveHabitLinkAssociations(links: Map<String, List<String>>) {
+        context.dataStore.edit { prefs -> prefs[KEY_HABIT_LINK_ASSOCIATIONS] = encodeLinkAssociations(links) }
     }
 
     /** Saves the map of habit name → long-press action string. */

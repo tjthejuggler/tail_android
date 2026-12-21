@@ -20,6 +20,7 @@ import com.example.tail.ui.viewmodel.openNotificationListenerSettings
 import com.example.tail.ui.settings.TextInputOptionsEditorDialog
 import com.example.tail.ui.settings.TextInputCharacteristicsEditorDialog
 import com.example.tail.ui.viewmodel.HabitViewModel
+import com.example.tail.ui.viewmodel.addHabitLinkAssociations
 import com.example.tail.ui.viewmodel.deleteScreen
 import com.example.tail.ui.viewmodel.deleteWeightsDay
 import com.example.tail.ui.viewmodel.getInvertPreview
@@ -32,9 +33,11 @@ import com.example.tail.ui.viewmodel.isMinutesForcedByWidget
 import com.example.tail.ui.viewmodel.loadMediaTodayShows
 import com.example.tail.ui.viewmodel.loadTextOptionInventory
 import com.example.tail.ui.viewmodel.moveHabitAppAssociation
+import com.example.tail.ui.viewmodel.moveHabitLinkAssociation
 import com.example.tail.ui.viewmodel.openUsageAccessSettings
 import com.example.tail.ui.viewmodel.reapplyGarminHistoryForHabit
 import com.example.tail.ui.viewmodel.removeHabitAppAssociation
+import com.example.tail.ui.viewmodel.removeHabitLinkAssociation
 import com.example.tail.ui.viewmodel.setEnvironmentHabitMetric
 import com.example.tail.ui.viewmodel.setPhoneUsageHabitMetric
 import com.example.tail.ui.viewmodel.removeMediaShowFromToday
@@ -500,6 +503,20 @@ internal fun EditBarHost(
         onAddAppAssociation = onPickAppAssociation,
         onRemoveAppAssociation = { name, pkg -> viewModel.removeHabitAppAssociation(name, pkg) },
         onMoveAppAssociation = { name, from, to -> viewModel.moveHabitAppAssociation(name, from, to) },
+        // Link association (edit panel) — built here as a content slot so
+        // neither this call nor EditModeControlBar grows by four arguments.
+        linkAssociationContent = {
+            if (selectedHabitName != null) {
+                LinkAssociationSection(
+                    habitName = selectedHabitName,
+                    links = settings.habitLinkAssociations[selectedHabitName].orEmpty(),
+                    appCount = settings.habitAppAssociations[selectedHabitName].orEmpty().size,
+                    onAdd = { name, urls -> viewModel.addHabitLinkAssociations(name, urls) },
+                    onRemove = { name, url -> viewModel.removeHabitLinkAssociation(name, url) },
+                    onMove = { name, from, to -> viewModel.moveHabitLinkAssociation(name, from, to) }
+                )
+            }
+        },
         widgetTriggerHabits = settings.widgetTriggerHabits,
         widgetTriggerApps = settings.widgetTriggerApps,
         onToggleWidgetTrigger = { name -> viewModel.toggleWidgetTrigger(name) },

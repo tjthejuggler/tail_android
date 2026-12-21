@@ -197,7 +197,6 @@ import com.example.tail.data.isActivityEntry
 import com.example.tail.data.isAppIconName
 import com.example.tail.data.isAppLink
 import com.example.tail.data.isTextIconName
-import com.example.tail.data.launchShortcutEntry
 import com.example.tail.data.meal.VisionQueueRepository
 import com.example.tail.data.parseShortcutEntry
 import com.example.tail.data.queryAppShortcuts
@@ -2147,6 +2146,7 @@ fun HabitGridScreen(
                         garminHabitLinks = settings.garminHabitLinks,
                         appLinks = settings.appLinks,
                         habitAppAssociations = settings.habitAppAssociations,
+                        habitLinkAssociations = settings.habitLinkAssociations,
                         mealHabits = settings.mealHabits,
                         weightsHabits = settings.weightsHabits,
                         sleepHabits = settings.sleepHabits,
@@ -2203,82 +2203,33 @@ fun HabitGridScreen(
                                         // Open the configured URI — inside the chosen app
                                         // when one is set, otherwise via the default handler
                                         // (browser for https, the target app for deep links
-                                        // like obsidian://open?vault=…&file=…).
-                                        // Normalize again at launch so legacy entries saved
-                                        // before URI normalization exist still resolve.
-                                        val normalizedUrl = com.example.tail.data.normalizeLongPressUri(longPressUrl!!)
-                                        val uri = android.net.Uri.parse(normalizedUrl)
-                                        val urlIntent = android.content.Intent(
-                                            android.content.Intent.ACTION_VIEW,
-                                            uri
-                                        ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        val urlApp = settings.habitLongPressUrlApps[habit.name]
-                                        if (!urlApp.isNullOrBlank()) urlIntent.setPackage(urlApp)
-                                        fun showNoHandlerToast() {
-                                            val scheme = uri.scheme ?: normalizedUrl.take(20)
-                                            android.widget.Toast.makeText(
-                                                context,
-                                                "No app found that opens \"$scheme\" links",
-                                                android.widget.Toast.LENGTH_LONG
-                                            ).show()
-                                        }
-                                        try {
-                                            context.startActivity(urlIntent)
-                                        } catch (_: Exception) {
-                                            // Chosen app can't handle this URL — fall back to any handler
-                                            if (!urlApp.isNullOrBlank()) {
-                                                // Tell the user WHY the browser opened — the chosen
-                                                // app declares no intent filter for this link's host/path.
-                                                val appLabel = try {
-                                                    context.packageManager.getApplicationLabel(
-                                                        context.packageManager.getApplicationInfo(urlApp, 0)
-                                                    ).toString()
-                                                } catch (_: Exception) { urlApp }
-                                                android.widget.Toast.makeText(
-                                                    context,
-                                                    "$appLabel can't open this link — opening in browser",
-                                                    android.widget.Toast.LENGTH_LONG
-                                                ).show()
-                                                try {
-                                                    context.startActivity(
-                                                        android.content.Intent(
-                                                            android.content.Intent.ACTION_VIEW,
-                                                            uri
-                                                        ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                    )
-                                                } catch (_: Exception) {
-                                                    // No handler at all — tell the user
-                                                    showNoHandlerToast()
-                                                }
-                                            } else {
-                                                // No chosen app and no system handler for this scheme
-                                                showNoHandlerToast()
-                                            }
-                                        }
+                                        // like obsidian://open?vault=…&file=…). Toasts and
+                                        // fallbacks live in HabitLauncher.openLink.
+                                        HabitLauncher.openLink(
+                                            context,
+                                            longPressUrl!!,
+                                            app = settings.habitLongPressUrlApps[habit.name]
+                                        )
                                     }
                                     else -> {
-                                        // LONG_PRESS_APP (default) — launch associated app(s)
-                                        val associations = settings.habitAppAssociations[habit.name]
-                                        if (!associations.isNullOrEmpty()) {
-                                            if (associations.size == 1) {
-                                                // Single entry — launch directly, bypass list.
+                                        // LONG_PRESS_APP (default) — open the associated app(s)
+                                        // and/or link(s). Exactly one item launches directly;
+                                        // several open the launcher popup; none open the app
+                                        // picker so the first association can be set.
+                                        val associations = settings.habitAppAssociations[habit.name].orEmpty()
+                                        val links = settings.habitLinkAssociations[habit.name].orEmpty()
+                                        when (associations.size + links.size) {
+                                            0 -> appAssociationPickerHabit = habit.name
+                                            1 -> if (associations.size == 1) {
                                                 // Shortcut entries open their specific shortcut;
                                                 // plain entries open the app's launch intent.
-                                                val entry = associations[0]
-                                                if (!launchShortcutEntry(context, entry)) {
-                                                    val launchIntent = context.packageManager
-                                                        .getLaunchIntentForPackage(entry)
-                                                    if (launchIntent != null) {
-                                                        context.startActivity(launchIntent)
-                                                    }
-                                                }
+                                                HabitLauncher.openApp(context, associations[0])
                                             } else {
-                                                // Multiple apps — show picker dialog
-                                                appLauncherHabit = habit.name
+                                                // A single link — e.g. a YouTube video, which
+                                                // opens in the YouTube app at that video.
+                                                HabitLauncher.openLink(context, links[0])
                                             }
-                                        } else {
-                                            // No app associations — open app picker to set first association
-                                            appAssociationPickerHabit = habit.name
+                                            else -> appLauncherHabit = habit.name
                                         }
                                     }
                                 }
@@ -3746,24 +3697,25 @@ fun HabitGridScreen(
         )
     }
 
-    // Multi-app launcher — triggered when long-pressing a habit with
-    // multiple associated apps (single-app habits launch directly)
+    // Multi-item launcher — triggered when long-pressing a habit with several
+    // associated apps and/or links (a single item launches directly)
     if (appLauncherHabit != null) {
         val habitName = appLauncherHabit!!
         val packages = settings.habitAppAssociations[habitName] ?: emptyList()
-        if (packages.isNotEmpty()) {
-            AssociatedAppLauncherDialog(
+        val links = settings.habitLinkAssociations[habitName] ?: emptyList()
+        if (packages.isNotEmpty() || links.isNotEmpty()) {
+            HabitLauncherDialog(
                 habitName = habitName,
-                entries = packages,
-                onLaunch = { entry ->
+                apps = packages,
+                links = links,
+                onLaunchApp = { entry ->
                     // Shortcut entries launch their specific shortcut;
                     // plain entries fall through to the app's launch intent.
-                    if (!launchShortcutEntry(context, entry)) {
-                        val launchIntent = context.packageManager.getLaunchIntentForPackage(entry)
-                        if (launchIntent != null) {
-                            context.startActivity(launchIntent)
-                        }
-                    }
+                    HabitLauncher.openApp(context, entry)
+                    appLauncherHabit = null
+                },
+                onLaunchLink = { url ->
+                    HabitLauncher.openLink(context, url)
                     appLauncherHabit = null
                 },
                 onDismiss = { appLauncherHabit = null }
@@ -4712,6 +4664,8 @@ internal fun HabitGrid(
     garminHabitLinks: Map<String, String> = emptyMap(),
     appLinks: Map<String, String> = emptyMap(),
     habitAppAssociations: Map<String, List<String>> = emptyMap(),
+    /** habit → ordered links opened on long-press (see [com.example.tail.data.HabitLink]). */
+    habitLinkAssociations: Map<String, List<String>> = emptyMap(),
     /** Meal habits (camera/details long-press actions, meal dialog on tap). */
     mealHabits: Set<String> = emptySet(),
     /** Weights-type habits (weights input dialog on tap, 🏋️ corner badge). */
@@ -4890,7 +4844,7 @@ internal fun HabitGrid(
                         aiIconRepo = aiIconRepo,
                         garminHabitLinks = garminHabitLinks,
                         hasAppAssociation = effectiveAction == com.example.tail.data.LONG_PRESS_APP &&
-                            habit.name in habitAppAssociations,
+                            (habit.name in habitAppAssociations || habit.name in habitLinkAssociations),
                         hasLongPressUrl = effectiveAction == com.example.tail.data.LONG_PRESS_URL,
                         specialBadge = specialBadge,
                         isComboInput = habit.name in comboInputHabits,
