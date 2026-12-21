@@ -1,8 +1,5 @@
 package com.example.tail.widget
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -53,12 +50,14 @@ import com.example.tail.data.renderTextIconBitmap
 import com.example.tail.data.secondaryValueKey
 import com.example.tail.data.textIconCharOf
 import com.example.tail.ui.common.getHabitIconRes
-import com.example.tail.ui.common.getHabitIconRes
 import com.example.tail.ui.timer.HabitCountdownRun
 import com.example.tail.ui.timer.countdownRecordedMinutes
 import com.example.tail.ui.timer.CountdownAlarm
 import com.example.tail.ui.timer.formatCountdownRemaining
 import com.example.tail.ui.timer.notifyCountdownCompleted
+import com.example.tail.widget.bubble.BubbleStateStore
+import com.example.tail.widget.bubble.FloatingBubbleNotification
+import com.example.tail.widget.bubble.HabitTimerBubbleKeeper
 import java.time.LocalDate
 import kotlin.math.hypot
 import kotlinx.coroutines.CoroutineScope
@@ -86,9 +85,6 @@ import kotlinx.coroutines.launch
 class FloatingBubbleService : Service() {
 
     companion object {
-        private const val CHANNEL_ID = "tail_floating_bubble"
-        private const val NOTIFICATION_ID = 9911
-
         /**
          * How long to stay alive after the trigger app left while a timer was
          * running: the increment flash shows for ~3 s and [onDestroy] would
@@ -193,6 +189,9 @@ class FloatingBubbleService : Service() {
         /** Intent extra for [ACTION_HABIT_COUNTDOWN]: the full length in SECONDS. */
         const val EXTRA_COUNTDOWN_SECONDS = "countdown_seconds"
 
+        /** Intent extra for an [ACTION_HABIT_COUNTDOWN] revive: the run's wall-clock end (epoch millis) — a keeper / sticky restart re-arms the recorded countdown with it. */
+        const val EXTRA_COUNTDOWN_END_AT = "countdown_end_at"
+
         /** Intent extra: names of ALL habits sharing the trigger app (picker menu). */
         const val EXTRA_HABIT_NAMES = "habit_names"
 
@@ -221,6 +220,11 @@ class FloatingBubbleService : Service() {
          */
         @Volatile
         var stoppedByUser = false
+            private set
+
+        /** True while this process's bubble service is the per-habit stopwatch / countdown bubble (mirrors [habitTimerMode]) — read by [HabitTimerBubbleKeeper]; a fresh process starts at false. */
+        @Volatile
+        var habitTimerModeLive = false
             private set
     }
 
@@ -261,8 +265,16 @@ class FloatingBubbleService : Service() {
      * with the "Habit Stopwatch" or "Habit Timer" (countdown) type on. The
      * clock runs persistently over all apps; a tap stops & records it (a
      * countdown stopped early records the elapsed time). Tracked in [countdown].
+     * Leaving the mode forgets the wanted-bubble record (see
+     * [HabitTimerBubbleKeeper]) and mirrors into [habitTimerModeLive].
      */
     private var habitTimerMode = false
+        set(value) {
+            val leaving = field && !value
+            field = value
+            habitTimerModeLive = value
+            if (leaving) HabitTimerBubbleKeeper.forget(this)
+        }
 
     /** Live countdown of the "Habit Timer" type (null elsewhere, incl. the stopwatch). */
     private var countdown: HabitCountdownRun? = null
@@ -465,8 +477,7 @@ class FloatingBubbleService : Service() {
         isRunning = true
         stoppedByUser = false
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        createNotificationChannel()
-        startForeground(NOTIFICATION_ID, buildNotification())
+        startForeground(FloatingBubbleNotification.NOTIFICATION_ID, FloatingBubbleNotification.build(this))
         // Install the Chess Guard wall hooks (same process): the full-screen
         // "readiness test required" notice opens the wizard through this
         // callback, and the YELLOW warning's habit buttons start timers via
@@ -483,6 +494,9 @@ class FloatingBubbleService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Sticky restart after a process kill (null intent): a habit-timer bubble
+        // whose clock is still running comes back through its own start path.
+        if (intent == null && reviveHabitTimerBubble()) return START_STICKY
         when (intent?.action) {
             ACTION_STOP_BUBBLE -> {
                 // A user-facing stop ends any running session first —
@@ -496,6 +510,7 @@ class FloatingBubbleService : Service() {
                 // Monitor shutdown / deconfig: hide the bubble but LEAVE any
                 // running timer alone so it can resume when the bubble
                 // returns (documented resume-on-return contract).
+                if (habitTimerOwnsBubble()) return START_STICKY // never ends the user's habit timer
                 noteDeliberateStop()
                 stopSelf()
                 return START_NOT_STICKY
@@ -512,7 +527,7 @@ class FloatingBubbleService : Service() {
                 val endMulti = intent.getBooleanExtra(EXTRA_END_MULTI, false)
                 val anyTimer = endMulti ||
                     habits.any { WidgetTimerStore.isTimerRunning(this, it) }
-                if (!anyTimer) {
+                if (!anyTimer && !habitTimerOwnsBubble()) {
                     stopSelf()
                     return START_NOT_STICKY
                 }
@@ -522,6 +537,10 @@ class FloatingBubbleService : Service() {
                         stopTimerAndRecord(habit)
                     }
                 }
+                if (habitTimerOwnsBubble()) {
+                    reviveHabitTimerBubble() // stays up: the sweep hid its chip / dropped its countdown
+                    return START_STICKY
+                }
                 // The writes above run on persistenceScope and survive the
                 // stop; the linger only keeps the increment flash visible.
                 scheduleLingerStop()
@@ -530,6 +549,7 @@ class FloatingBubbleService : Service() {
             ACTION_TRIGGER_APP_LEFT -> {
                 // The trigger app closed/left the foreground — stop & record
                 // any running timer, then hide the bubble.
+                if (habitTimerOwnsBubble()) return START_STICKY // never ends the user's habit timer
                 noteDeliberateStop()
                 handleTriggerAppLeft()
                 return START_NOT_STICKY
@@ -538,6 +558,9 @@ class FloatingBubbleService : Service() {
                 // AlarmManager wake-up at the countdown's end (the in-process callback sleeps with
                 // the CPU). A stale alarm — stopped early or lost to a process restart — must not
                 // disturb the bubble or leave a headless service.
+                // This alarm itself restarted the process (no in-memory countdown): rebuild the
+                // bubble from its record — a countdown that ended meanwhile completes right there.
+                if (countdown == null && reviveHabitTimerBubble()) return START_STICKY
                 val run = countdown
                 if (run != null && run.isFinished(System.currentTimeMillis())) {
                     finishCountdown()
@@ -550,46 +573,10 @@ class FloatingBubbleService : Service() {
                 return START_STICKY
             }
             ACTION_HABIT_TIMER, ACTION_HABIT_COUNTDOWN -> {
-                // Per-habit timer bubble (started from a habit tap): show the
-                // bubble with the habit's icon and run its clock persistently
-                // over every app until the user taps to stop.
-                handler.removeCallbacks(delayedStopRunnable)
-                startGeneration++
-                noteRestarted()
-                tailMode = false
-                habitTimerMode = true
-                persistentMode = true
-                val habit = intent.getStringExtra(EXTRA_HABIT_NAME)
-                // Countdown: a fresh start arms the wall-clock end; a tap on a running clock re-shows it.
-                val countdownStart = intent.action == ACTION_HABIT_COUNTDOWN
-                if (countdownStart && habit != null && !WidgetTimerStore.isTimerRunning(this, habit)) {
-                    startCountdown(habit, intent.getIntExtra(EXTRA_COUNTDOWN_SECONDS, 0))
-                } else if (!countdownStart) {
-                    clearCountdown()
-                }
-                if (habit != null) {
-                    triggerHabitNames = listOf(habit)
-                    triggerHabitName = habit
-                    chessReadinessActive = false
-                    try {
-                        BubbleStateStore.save(this, triggerHabitNames, false)
-                    } catch (_: Exception) { /* prefs are best-effort */ }
-                }
-                if (bubbleView == null) {
-                    refreshMultiTimerConfig()
-                    showBubble()
-                }
-                val timerHabit = triggerHabitName
-                if (timerHabit != null) {
-                    setHabitIconOnBubble(timerHabit)
-                    if (WidgetTimerStore.isTimerRunning(this, timerHabit)) {
-                        setBubbleRunningVisuals(running = true)
-                        hideTimerChip()
-                        showTimerChip()
-                    } else {
-                        startTimerForHabit(timerHabit)
-                    }
-                }
+                // Per-habit timer bubble — started from a habit tap, or revived by
+                // HabitTimerBubbleKeeper / a sticky restart: the habit's icon and
+                // its clock over every app until the user taps to stop.
+                showHabitTimerBubble(intent)
                 return START_STICKY
             }
             ACTION_TAIL_MODE -> {
@@ -597,6 +584,7 @@ class FloatingBubbleService : Service() {
                 // in another app is still running — show the bubble over Tail
                 // with that habit's icon + live elapsed time. Tapping stops
                 // and records the timer (then the bubble dismisses itself).
+                if (habitTimerOwnsBubble()) return START_STICKY // never replaces the user's habit timer
                 handler.removeCallbacks(delayedStopRunnable)
                 startGeneration++
                 noteRestarted()
@@ -615,6 +603,9 @@ class FloatingBubbleService : Service() {
                 return START_STICKY
             }
         }
+
+        // A plain (re)start (trigger app / launcher shortcut) re-purposes the bubble — never over a habit-timer bubble whose clock still runs.
+        if (habitTimerOwnsBubble()) return START_STICKY
 
         // A (re)start cancels any pending linger-stop scheduled when the
         // trigger app was last left (the user re-entered it during the flash
@@ -701,6 +692,75 @@ class FloatingBubbleService : Service() {
         clearCountdown()
         handler.removeCallbacks(pcEventPollRunnable)
         serviceScope.cancel()
+    }
+
+    /**
+     * True while this instance is a habit-timer bubble whose clock is still
+     * running — the USER's bubble (a habit tap started it), ended only by the
+     * user, never by a monitor request that would stop or re-purpose it.
+     */
+    private fun habitTimerOwnsBubble(): Boolean =
+        habitTimerMode && triggerHabitName?.let { WidgetTimerStore.isTimerRunning(this, it) } == true
+
+    /** Re-shows the wanted habit-timer bubble from its record (see [showHabitTimerBubble]); false when none is wanted. */
+    private fun reviveHabitTimerBubble(): Boolean =
+        BubbleStateStore.liveHabitTimer(this)?.let { showHabitTimerBubble(BubbleStateStore.startIntent(this, it)) } != null
+
+    /**
+     * Shows (or re-shows) the per-habit timer bubble requested by [intent]:
+     * [ACTION_HABIT_TIMER] is the Habit Stopwatch, [ACTION_HABIT_COUNTDOWN] the
+     * countdown. A countdown start with no running clock arms a fresh countdown
+     * from [EXTRA_COUNTDOWN_SECONDS]; a revive (keeper / sticky restart,
+     * carrying [EXTRA_COUNTDOWN_END_AT]) re-arms the recorded run — completing
+     * it at once if its end passed while the process was gone. The bubble is
+     * then recorded as wanted, so [HabitTimerBubbleKeeper] brings it back
+     * after any kill that skipped the sticky restart.
+     */
+    private fun showHabitTimerBubble(intent: Intent) {
+        handler.removeCallbacks(delayedStopRunnable)
+        startGeneration++
+        noteRestarted()
+        tailMode = false
+        habitTimerMode = true
+        persistentMode = true
+        val habit = intent.getStringExtra(EXTRA_HABIT_NAME)
+        val running = habit != null && WidgetTimerStore.isTimerRunning(this, habit)
+        val countdownStart = intent.action == ACTION_HABIT_COUNTDOWN
+        val revived = if (countdownStart && running) BubbleStateStore.revivedRun(intent) else null
+        when {
+            revived != null -> startCountdown(revived.habit, revived.lengthSeconds, revived.endAtMillis)
+            // Countdown: a fresh start arms the wall-clock end; a tap on a running clock re-shows it.
+            countdownStart -> if (habit != null && !running) {
+                startCountdown(habit, intent.getIntExtra(EXTRA_COUNTDOWN_SECONDS, 0))
+            }
+            else -> clearCountdown()
+        }
+        if (habit != null) {
+            triggerHabitNames = listOf(habit)
+            triggerHabitName = habit
+            chessReadinessActive = false
+            // Wanted until the clock stops: this record is what revives the
+            // bubble after a kill (HabitTimerBubbleKeeper).
+            BubbleStateStore.saveHabitTimer(this, habit, countdown)
+        }
+        if (bubbleView == null) {
+            refreshMultiTimerConfig()
+            showBubble()
+        }
+        val timerHabit = triggerHabitName
+        if (timerHabit != null) {
+            setHabitIconOnBubble(timerHabit)
+            if (running) {
+                setBubbleRunningVisuals(running = true)
+                hideTimerChip()
+                showTimerChip()
+            } else {
+                startTimerForHabit(timerHabit)
+            }
+        }
+        // The countdown ended while the process was gone: complete it now (same write).
+        if (revived != null && revived.isFinished(System.currentTimeMillis())) finishCountdown()
+        HabitTimerBubbleKeeper.ensureRunning(this)
     }
 
     // ──────────────────────────────────────────────────────────────────────
@@ -3184,10 +3244,14 @@ class FloatingBubbleService : Service() {
         showTimerChip()
     }
 
-    /** Arms the countdown for [habit]: a wall-clock end, the callback that records the full length at zero, and its screen-off wake-up. */
-    private fun startCountdown(habit: String, lengthSeconds: Int) {
+    /**
+     * Arms a countdown for [habit]: a wall-clock end, the callback that records the full length at zero, and its screen-off wake-up.
+     * [endAtMillis] > 0 re-arms a recorded run (a revive after a process kill) instead of starting from now.
+     */
+    private fun startCountdown(habit: String, lengthSeconds: Int, endAtMillis: Long = 0L) {
         clearCountdown()
-        val run = HabitCountdownRun.starting(habit, lengthSeconds, System.currentTimeMillis()) ?: return
+        val run = if (endAtMillis > 0L) HabitCountdownRun(habit, lengthSeconds, endAtMillis)
+            else HabitCountdownRun.starting(habit, lengthSeconds, System.currentTimeMillis()) ?: return
         countdown = run
         handler.postDelayed(countdownFinishRunnable, run.remainingMillis(System.currentTimeMillis()) + 50L)
         CountdownAlarm.schedule(this, run.endAtMillis)
@@ -3208,6 +3272,7 @@ class FloatingBubbleService : Service() {
     private fun finishCountdown() {
         val run = countdown ?: return
         clearCountdown()
+        HabitTimerBubbleKeeper.forget(this) // the clock is about to stop — nothing revives this bubble
         WidgetTimerStore.stopTimerAndComputeMinutes(this, run.habit) // clock off — the length is recorded, not the elapsed time
         hideTimerChip()
         setBubbleRunningVisuals(running = false)
@@ -3372,14 +3437,20 @@ class FloatingBubbleService : Service() {
      * swallow the "session recorded" confirmation.
      */
     private fun handleTriggerAppLeft() {
+        val runningHabit = triggerHabitNames.firstOrNull {
+            WidgetTimerStore.isTimerRunning(this, it)
+        }
+        if (habitTimerMode && runningHabit != null) {
+            // A user-facing stop of a habit-timer bubble (drag to ✕ / "Remove
+            // Bubble") ends it exactly like a tap: stop, then the review dialog.
+            stopHabitTimerAndFinish(runningHabit)
+            return
+        }
         // A live multi-timer group is stopped and recorded as a whole —
         // exactly like a bubble tap — before the bubble hides itself.
         if (multiModeLive()) {
             stopMultiGroupAndRecord { scheduleLingerStop() }
             return
-        }
-        val runningHabit = triggerHabitNames.firstOrNull {
-            WidgetTimerStore.isTimerRunning(this, it)
         }
         if (runningHabit == null) {
             stopSelf()
@@ -3417,6 +3488,7 @@ class FloatingBubbleService : Service() {
     * prefilled with its elapsed minutes — stop means "record the elapsed".
     */
     private fun stopHabitTimerAndFinish(habit: String) {
+        HabitTimerBubbleKeeper.forget(this) // user stop — nothing revives this bubble
         val minutes = WidgetTimerStore.stopTimerAndComputeMinutes(this, habit)
         clearCountdown()
         hideTimerChip()
@@ -3575,77 +3647,5 @@ class FloatingBubbleService : Service() {
             } catch (e: Exception) { /* already removed */ }
         }
         dismissZoneView = null
-    }
-
-    // ──────────────────────────────────────────────────────────────────────
-    //  Notification (required for foreground service)
-    // ──────────────────────────────────────────────────────────────────────
-
-    private fun createNotificationChannel() {
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            "Floating Bubble",
-            NotificationManager.IMPORTANCE_LOW
-        ).apply {
-            description = "Shown while the Tail floating bubble is active"
-        }
-        val mgr = getSystemService(NotificationManager::class.java)
-        mgr.createNotificationChannel(channel)
-    }
-
-    private fun buildNotification(): Notification {
-        val stopIntent = Intent(this, FloatingBubbleService::class.java).apply {
-            action = ACTION_STOP_BUBBLE
-        }
-        val stopPendingIntent = android.app.PendingIntent.getService(
-            this, 0, stopIntent,
-            android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT
-        )
-
-        return Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("Tail Bubble")
-            .setContentText("Tap: start/stop timer · Long-press: open Tail · Drag to ✕ to dismiss")
-            .setSmallIcon(R.drawable.ic_stat_tail)
-            .setOngoing(true)
-            .addAction(
-                Notification.Action.Builder(
-                    null,
-                    "Remove Bubble",
-                    stopPendingIntent
-                ).build()
-            )
-            .build()
-    }
-}
-
-/**
- * Persists the bubble's last start configuration (trigger habits + chess
- * readiness flag) so a START_STICKY restart after a process kill restores
- * the bubble exactly as it was — the widget must never stay gone.
- */
-private object BubbleStateStore {
-    private const val PREFS = "tail_floating_bubble"
-    private const val KEY_HABITS = "last_habits"
-    private const val KEY_CHESS = "last_chess_readiness"
-
-    /** Separator that cannot appear inside a habit name. */
-    private const val SEP = "\u0000"
-
-    data class State(val habitNames: List<String>, val chessReadiness: Boolean)
-
-    fun save(context: Context, habits: List<String>, chess: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY_HABITS, habits.joinToString(SEP))
-            .putBoolean(KEY_CHESS, chess)
-            .apply()
-    }
-
-    fun load(context: Context): State {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val habits = prefs.getString(KEY_HABITS, null)
-            ?.split(SEP)
-            ?.filter { it.isNotBlank() }
-            .orEmpty()
-        return State(habits, prefs.getBoolean(KEY_CHESS, false))
     }
 }

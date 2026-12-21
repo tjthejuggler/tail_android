@@ -356,6 +356,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Bring a running Habit Stopwatch / Habit Timer bubble back if a kill
+        // took it down (APK update, OEM cleanup, reboot) — Tail is the HOME
+        // app, so returning here is the first thing the user does without it.
+        com.example.tail.widget.bubble.HabitTimerBubbleKeeper.ensureRunning(applicationContext)
         // Foreground refresh of the bridge-backed data (TailCue cues, movie
         // cache). Background syncing was cut back to once an hour (battery:
         // the old 15-min polling caused constant background traffic,

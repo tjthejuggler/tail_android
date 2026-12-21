@@ -697,6 +697,25 @@
         </receiver>
 
         <!--
+            HabitTimerBubbleWatchdog: keeps a running Habit Stopwatch / Habit
+            Timer bubble on screen until its clock is stopped. The APK-update
+            kill and a reboot neither restart START_STICKY services nor keep
+            the app's alarms, so MY_PACKAGE_REPLACED / BOOT_COMPLETED re-show
+            the bubble from its persisted record
+            (widget/bubble/HabitTimerBubbleKeeper.kt); the same receiver also
+            carries the exact-alarm heartbeat used when the app holds the
+            exact-alarm allowance.
+        -->
+        <receiver
+            android:name=".widget.bubble.HabitTimerBubbleWatchdogReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <!--
             NotificationActionReceiver: handles the Yes/No action buttons on
             habit-ask system notifications. Answering anywhere (system
             notification, in-app notification center or bottom flash)

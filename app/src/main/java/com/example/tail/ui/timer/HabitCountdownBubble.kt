@@ -22,9 +22,11 @@ import com.example.tail.widget.FloatingBubbleService
  *
  * The bubble needs the "Display over other apps" permission — callers check
  * `Settings.canDrawOverlays` first (see the tap dispatch in HabitGridScreen).
- * The countdown lives in the service process: if that process is killed the
- * bubble comes back as a plain running clock for the habit (the user stops
- * and reviews it), i.e. the countdown itself is lost — accepted for v1.
+ * It stays until the user stops the clock, surviving process kills: the run
+ * (habit, length, wall-clock end) is persisted in
+ * `com.example.tail.widget.bubble.BubbleStateStore` and
+ * `HabitTimerBubbleKeeper` revives the bubble after a kill, an APK update or
+ * a reboot — a countdown that ended meanwhile completes the moment it is back.
  */
 fun startHabitCountdownBubble(context: Context, habitName: String, seconds: Int) {
     val intent = Intent(context, FloatingBubbleService::class.java)

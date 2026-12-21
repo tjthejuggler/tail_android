@@ -16,6 +16,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import com.example.tail.data.SettingsRepository
+import com.example.tail.widget.bubble.HabitTimerBubbleKeeper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -716,6 +717,15 @@ class WidgetTriggerService : Service() {
     }
 
     private fun startBubble(triggerHabits: List<String>, chessReadiness: Boolean = false) {
+        // A live Habit Stopwatch / countdown bubble owns the one bubble window
+        // until its clock is stopped — nothing of the trigger-app kind is
+        // started over it, so nothing of ours later hides it either.
+        if (HabitTimerBubbleKeeper.wantedHabit(this) != null) {
+            Log.d(TAG, "Trigger app detected — bubble stays with the running habit timer")
+            bubbleActive = false
+            bubbleTailMode = false
+            return
+        }
         val intent = Intent(this, FloatingBubbleService::class.java).apply {
             if (triggerHabits.isNotEmpty()) {
                 putStringArrayListExtra(FloatingBubbleService.EXTRA_HABIT_NAMES, ArrayList(triggerHabits))
@@ -750,6 +760,12 @@ class WidgetTriggerService : Service() {
      * stays visible over EVERY app until the timer is stopped.
      */
     private fun startTailModeBubble(habit: String) {
+        // The habit-timer bubble keeps the window (see [startBubble]).
+        if (HabitTimerBubbleKeeper.wantedHabit(this) != null) {
+            bubbleActive = false
+            bubbleTailMode = false
+            return
+        }
         val intent = Intent(this, FloatingBubbleService::class.java).apply {
             action = FloatingBubbleService.ACTION_TAIL_MODE
             putExtra(FloatingBubbleService.EXTRA_HABIT_NAME, habit)
@@ -789,11 +805,16 @@ class WidgetTriggerService : Service() {
      */
     private fun endOrphanedTimerSessions() {
         val persistent = persistentHabits
+        // The Habit Stopwatch / countdown clock belongs to the user alone — it
+        // is stopped from its bubble, never swept as an "orphaned" session.
+        val habitTimerHabit = HabitTimerBubbleKeeper.wantedHabit(this)
         val members = WidgetTimerStore.multiMembers(this)
-        val endMulti = members.isNotEmpty() && members.none { it in persistent }
+        val endMulti = members.isNotEmpty() && members.none { it in persistent || it == habitTimerHabit }
         val sweep = habitsByPackage.values.flatten()
             .distinct()
-            .filter { it !in persistent && WidgetTimerStore.isTimerRunning(this, it) }
+            .filter {
+                it !in persistent && it != habitTimerHabit && WidgetTimerStore.isTimerRunning(this, it)
+            }
         if (!endMulti && sweep.isEmpty()) return
         Log.d(TAG, "Finalising orphaned timer sessions: habits=$sweep, multi=$endMulti")
         val intent = Intent(this, FloatingBubbleService::class.java).apply {
