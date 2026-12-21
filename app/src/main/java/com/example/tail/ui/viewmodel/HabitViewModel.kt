@@ -164,8 +164,8 @@ internal val MEDIA_LOG_ENTRY_REGEX = Regex(
 internal const val MAX_LEGACY_RESONANCE_SESSION_COUNT = 3
 internal const val BRIDGE_PORT = 8001
 
-/** Total cells in the 8×10 habit grid — matches TOTAL_CELLS in HabitGridScreen. */
-internal const val TOTAL_GRID_CELLS = 80
+/** Total cells in the habit grid — the same constant the grid itself uses (ui/grid). */
+internal const val TOTAL_GRID_CELLS = com.example.tail.ui.grid.TOTAL_CELLS
 
 /**
  * Extracts a country name from a "Place, Region, Country" location label.

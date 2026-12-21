@@ -54,6 +54,11 @@ import com.example.tail.data.secondaryValueKey
 import com.example.tail.data.textIconCharOf
 import com.example.tail.ui.common.getHabitIconRes
 import com.example.tail.ui.common.getHabitIconRes
+import com.example.tail.ui.timer.HabitCountdownRun
+import com.example.tail.ui.timer.countdownRecordedMinutes
+import com.example.tail.ui.timer.CountdownAlarm
+import com.example.tail.ui.timer.formatCountdownRemaining
+import com.example.tail.ui.timer.notifyCountdownCompleted
 import java.time.LocalDate
 import kotlin.math.hypot
 import kotlinx.coroutines.CoroutineScope
@@ -147,14 +152,18 @@ class FloatingBubbleService : Service() {
         const val ACTION_TAIL_MODE = "com.example.tail.widget.TAIL_MODE"
 
         /**
-         * Action used by the per-habit "Habit Timer" feature: the bubble is
-         * started directly from a habit tap (not by a trigger app), shows the
-         * habit's own icon, starts the habit's timer immediately and stays
-         * over ALL apps until tapped — that tap stops & records the timer
-         * and opens the habit's input window (text habits) or records the
-         * increment as part of the stop (plain habits).
+         * Action used by the per-habit "Habit Stopwatch" feature (called "Habit Timer"
+         * when this was introduced — the string is kept): the bubble is started from
+         * a habit tap, shows the habit's icon and runs its stopwatch over ALL apps until
+         * tapped; that tap stops & records the elapsed time and opens the habit's input window / increments it.
          */
         const val ACTION_HABIT_TIMER = "com.example.tail.widget.HABIT_TIMER"
+
+        /** Per-habit "Habit Timer" COUNTDOWN: the [ACTION_HABIT_TIMER] bubble counting DOWN to a wall-clock end ([EXTRA_COUNTDOWN_SECONDS]); at zero the FULL length is recorded. */
+        const val ACTION_HABIT_COUNTDOWN = "com.example.tail.widget.HABIT_COUNTDOWN"
+
+        /** AlarmManager wake-up at a countdown's wall-clock end (see ui/timer/CountdownAlarm). */
+        const val ACTION_HABIT_COUNTDOWN_FINISH = "com.example.tail.widget.HABIT_COUNTDOWN_FINISH"
 
         /**
          * Action sent by [WidgetTriggerService] when the trigger app left the
@@ -180,6 +189,9 @@ class FloatingBubbleService : Service() {
 
         /** Intent extra: name of the habit whose trigger app opened the bubble. */
         const val EXTRA_HABIT_NAME = "habit_name"
+
+        /** Intent extra for [ACTION_HABIT_COUNTDOWN]: the full length in SECONDS. */
+        const val EXTRA_COUNTDOWN_SECONDS = "countdown_seconds"
 
         /** Intent extra: names of ALL habits sharing the trigger app (picker menu). */
         const val EXTRA_HABIT_NAMES = "habit_names"
@@ -246,11 +258,14 @@ class FloatingBubbleService : Service() {
 
     /**
      * Habit-timer mode: this bubble instance was started by tapping a habit
-     * with the "Habit Timer" feature on. The bubble shows the habit's icon,
-     * the timer runs persistently over all apps, and a tap stops the timer,
-     * records it and opens the habit's input window / increments it.
+     * with the "Habit Stopwatch" or "Habit Timer" (countdown) type on. The
+     * clock runs persistently over all apps; a tap stops & records it (a
+     * countdown stopped early records the elapsed time). Tracked in [countdown].
      */
     private var habitTimerMode = false
+
+    /** Live countdown of the "Habit Timer" type (null elsewhere, incl. the stopwatch). */
+    private var countdown: HabitCountdownRun? = null
 
     // ── Timer chip overlay (live elapsed time above the bubble) ───────────
     private var timerChipView: TextView? = null
@@ -353,6 +368,8 @@ class FloatingBubbleService : Service() {
     private var flashView: LinearLayout? = null
     private val flashDismissRunnable = Runnable { hideIncrementFlash() }
     private val handler = Handler(Looper.getMainLooper())
+    /** Fires once a live countdown reaches its wall-clock end (see [finishCountdown]). */
+    private val countdownFinishRunnable = Runnable { finishCountdown() }
 
     // ── Delayed self-stop after the trigger app left ─────────────────────
     // When the trigger app closes mid-timer the session is recorded and a
@@ -517,9 +534,24 @@ class FloatingBubbleService : Service() {
                 handleTriggerAppLeft()
                 return START_NOT_STICKY
             }
-            ACTION_HABIT_TIMER -> {
+            ACTION_HABIT_COUNTDOWN_FINISH -> {
+                // AlarmManager wake-up at the countdown's end (the in-process callback sleeps with
+                // the CPU). A stale alarm — stopped early or lost to a process restart — must not
+                // disturb the bubble or leave a headless service.
+                val run = countdown
+                if (run != null && run.isFinished(System.currentTimeMillis())) {
+                    finishCountdown()
+                    return START_STICKY
+                }
+                if (bubbleView == null && triggerHabitNames.none { WidgetTimerStore.isTimerRunning(this, it) }) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                return START_STICKY
+            }
+            ACTION_HABIT_TIMER, ACTION_HABIT_COUNTDOWN -> {
                 // Per-habit timer bubble (started from a habit tap): show the
-                // bubble with the habit's icon and run its timer persistently
+                // bubble with the habit's icon and run its clock persistently
                 // over every app until the user taps to stop.
                 handler.removeCallbacks(delayedStopRunnable)
                 startGeneration++
@@ -528,6 +560,13 @@ class FloatingBubbleService : Service() {
                 habitTimerMode = true
                 persistentMode = true
                 val habit = intent.getStringExtra(EXTRA_HABIT_NAME)
+                // Countdown: a fresh start arms the wall-clock end; a tap on a running clock re-shows it.
+                val countdownStart = intent.action == ACTION_HABIT_COUNTDOWN
+                if (countdownStart && habit != null && !WidgetTimerStore.isTimerRunning(this, habit)) {
+                    startCountdown(habit, intent.getIntExtra(EXTRA_COUNTDOWN_SECONDS, 0))
+                } else if (!countdownStart) {
+                    clearCountdown()
+                }
                 if (habit != null) {
                     triggerHabitNames = listOf(habit)
                     triggerHabitName = habit
@@ -586,6 +625,7 @@ class FloatingBubbleService : Service() {
         noteRestarted()
         tailMode = false
         habitTimerMode = false
+        clearCountdown()
         // The "stay visible over everything" mode comes from the monitor.
         persistentMode = intent?.getBooleanExtra(EXTRA_PERSISTENT_MODE, false) ?: false
 
@@ -658,6 +698,7 @@ class FloatingBubbleService : Service() {
         hideHabitPickerMenu()
         hideFullScreenMenu()
         hideIncrementFlash()
+        clearCountdown()
         handler.removeCallbacks(pcEventPollRunnable)
         serviceScope.cancel()
     }
@@ -1323,7 +1364,9 @@ class FloatingBubbleService : Service() {
             val habit = (if (multi) activeMultiHabit() else triggerHabitName) ?: return
             val chip = timerChipView ?: return
             if (WidgetTimerStore.isTimerRunning(this@FloatingBubbleService, habit)) {
-                val elapsed = WidgetTimerStore.formatElapsed(
+                // Countdown: the time LEFT until the wall-clock end (finishing is the handler callback's job).
+                val countdownText = countdown?.let { formatCountdownRemaining(it.remainingMillis(System.currentTimeMillis())) }
+                val elapsed = countdownText ?: WidgetTimerStore.formatElapsed(
                     if (multi) WidgetTimerStore.totalMillis(this@FloatingBubbleService, habit)
                     else WidgetTimerStore.elapsedMillis(this@FloatingBubbleService, habit)
                 )
@@ -1358,7 +1401,9 @@ class FloatingBubbleService : Service() {
         }
 
         val timeText = TextView(this).apply {
-            text = WidgetTimerStore.formatElapsed(
+            // A countdown starts on its full remaining time, not on "0:00" elapsed.
+            val countdownText = countdown?.let { formatCountdownRemaining(it.remainingMillis(System.currentTimeMillis())) }
+            text = countdownText ?: WidgetTimerStore.formatElapsed(
                 if (multi) WidgetTimerStore.totalMillis(this@FloatingBubbleService, habit)
                 else WidgetTimerStore.elapsedMillis(this@FloatingBubbleService, habit)
             )
@@ -3139,6 +3184,39 @@ class FloatingBubbleService : Service() {
         showTimerChip()
     }
 
+    /** Arms the countdown for [habit]: a wall-clock end, the callback that records the full length at zero, and its screen-off wake-up. */
+    private fun startCountdown(habit: String, lengthSeconds: Int) {
+        clearCountdown()
+        val run = HabitCountdownRun.starting(habit, lengthSeconds, System.currentTimeMillis()) ?: return
+        countdown = run
+        handler.postDelayed(countdownFinishRunnable, run.remainingMillis(System.currentTimeMillis()) + 50L)
+        CountdownAlarm.schedule(this, run.endAtMillis)
+    }
+
+    /** Forgets the live countdown, its pending finish and its wake-up (stopped, replaced or finished). */
+    private fun clearCountdown() {
+        handler.removeCallbacks(countdownFinishRunnable)
+        if (countdown != null) CountdownAlarm.cancel(this)
+        countdown = null
+    }
+
+    /**
+     * Countdown reached zero: records the FULL length (rounded to whole minutes like every
+     * stopwatch stop) through the same verified write as every bubble stop ([writeMinutesToHabit]
+     * → writeTimerSession), posts the completion notification and lets the bubble linger out its flash.
+     */
+    private fun finishCountdown() {
+        val run = countdown ?: return
+        clearCountdown()
+        WidgetTimerStore.stopTimerAndComputeMinutes(this, run.habit) // clock off — the length is recorded, not the elapsed time
+        hideTimerChip()
+        setBubbleRunningVisuals(running = false)
+        notifyCountdownCompleted(applicationContext, run)
+        writeMinutesToHabit(run.habit, countdownRecordedMinutes(run.lengthSeconds), 1) {
+            handler.post { scheduleLingerStop() }
+        }
+    }
+
     // ──────────────────────────────────────────────────────────────────────
     //  Increment flash message
     // ──────────────────────────────────────────────────────────────────────
@@ -3256,6 +3334,7 @@ class FloatingBubbleService : Service() {
         // Captured BEFORE the stop clears the persisted start timestamp.
         val rushStartMillis = WidgetTimerStore.timerStartMillis(this, habit)
         val minutes = WidgetTimerStore.stopTimerAndComputeMinutes(this, habit)
+        clearCountdown()
         hideTimerChip()
         setBubbleRunningVisuals(running = false)
         if (minutes > 0) {
@@ -3333,9 +3412,13 @@ class FloatingBubbleService : Service() {
     *
     * Text-input habits keep their own flow: their session comes from the
     * input window instead (the minutes ride along through it).
+    *
+    * A COUNTDOWN ("Habit Timer" bubble) stopped before zero lands here too,
+    * prefilled with its elapsed minutes — stop means "record the elapsed".
     */
     private fun stopHabitTimerAndFinish(habit: String) {
         val minutes = WidgetTimerStore.stopTimerAndComputeMinutes(this, habit)
+        clearCountdown()
         hideTimerChip()
         setBubbleRunningVisuals(running = false)
         persistenceScope.launch {

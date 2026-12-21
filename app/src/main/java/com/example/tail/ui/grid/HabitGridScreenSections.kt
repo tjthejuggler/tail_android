@@ -1600,20 +1600,24 @@ internal fun MinutesToggleSection(
 }
 
 /**
- * Per-habit toggle for the "Habit Timer" feature. ON: tapping the habit in
- * the grid starts a floating bubble timer (with the habit's icon) instead of
- * the normal tap behaviour — tap the bubble to stop it, record the minutes
- * and open the habit's input window / increment it. Enabling also forces the
- * minutes value ON and makes minutes the primary value (sessions secondary);
- * turning the minutes value OFF turns this feature back off automatically.
+ * Per-habit toggle for the "Habit Stopwatch" type (called "Habit Timer" until
+ * the countdown type took that name; the settings field behind it is still
+ * [com.example.tail.data.AppSettings.habitTimerHabits]). ON: tapping the
+ * habit in the grid starts a floating stopwatch bubble (with the habit's
+ * icon) instead of the normal tap behaviour — tap the bubble to stop it,
+ * record the elapsed minutes and open the habit's input window / increment
+ * it. Enabling also forces the minutes value ON and makes minutes the primary
+ * value (sessions secondary); turning the minutes value OFF turns this type
+ * back off automatically. Mutually exclusive with the "Habit Timer" countdown
+ * type ([com.example.tail.ui.timer.HabitCountdownTimerSection]).
  *
  * Hidden for max-1 habits (a binary habit has no duration).
  */
 @Composable
-internal fun HabitTimerToggleSection(
+internal fun HabitStopwatchToggleSection(
     habitName: String,
-    timerEnabled: Boolean,
-    onToggleHabitTimer: (String) -> Unit
+    stopwatchEnabled: Boolean,
+    onToggleHabitStopwatch: (String) -> Unit
 ) {
     Spacer(modifier = Modifier.height(6.dp))
     Row(
@@ -1622,20 +1626,20 @@ internal fun HabitTimerToggleSection(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column {
-            Text(text = "⏱ Habit Timer", color = Color(0xFF66CCFF), fontSize = 11.sp)
+            Text(text = "⏱ Habit Stopwatch", color = Color(0xFF66CCFF), fontSize = 11.sp)
             Text(
-                text = if (timerEnabled) {
-                    "Tap starts a bubble timer — minutes primary, sessions secondary"
+                text = if (stopwatchEnabled) {
+                    "Tap starts a stopwatch bubble — minutes primary, sessions secondary"
                 } else {
-                    "Tap the habit to start a floating timer bubble"
+                    "Tap the habit to start a floating stopwatch bubble"
                 },
-                color = if (timerEnabled) Color(0xFF66BB6A) else Color(0xFF888888),
+                color = if (stopwatchEnabled) Color(0xFF66BB6A) else Color(0xFF888888),
                 fontSize = 10.sp
             )
         }
         Switch(
-            checked = timerEnabled,
-            onCheckedChange = { onToggleHabitTimer(habitName) },
+            checked = stopwatchEnabled,
+            onCheckedChange = { onToggleHabitStopwatch(habitName) },
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color(0xFF66CCFF),
                 checkedTrackColor = Color(0xFF003A5A),
@@ -2189,10 +2193,12 @@ internal fun EditModeControlBar(
     widgetTimerMinutesPrimary: Set<String> = emptySet(),
     /** Called when the user changes which value is primary (true = minutes). */
     onSetTimerPrimaryValue: (String, Boolean) -> Unit = { _, _ -> },
-    /** Habits with the per-habit "Habit Timer" (tap → floating bubble) enabled. */
+    /** Habits with the per-habit "Habit Stopwatch" (tap → floating bubble) enabled (legacy field name). */
     habitTimerHabits: Set<String> = emptySet(),
-    /** Called when the user toggles the per-habit timer feature. */
-    onToggleHabitTimer: (String) -> Unit = {},
+    /** Called when the user toggles the per-habit Habit Stopwatch type. */
+    onToggleHabitStopwatch: (String) -> Unit = {},
+    /** The per-habit "Habit Timer" (tap → floating COUNTDOWN bubble) type: enabled habits, remembered lengths and callbacks. */
+    habitCountdown: com.example.tail.ui.timer.HabitCountdownBinding = com.example.tail.ui.timer.HabitCountdownBinding(),
     /** Effective minutes-enabled state for the selected habit. */
     minutesEnabled: Boolean = false,
     /** Minutes forced ON by a timer-widget connection (locked toggle). */
@@ -2805,14 +2811,27 @@ internal fun EditModeControlBar(
                         onToggleTimeline = onToggleTimelineExcluded
                     )
 
-                    // ── Habit Timer (tap → floating bubble timer) ──
+                    // ── Habit Stopwatch (tap → floating bubble, counts up) ──
                     // Hidden for max-1 habits (a binary habit has no
                     // duration to time).
                     if (selectedHabitName !in maxOneHabits) {
-                        HabitTimerToggleSection(
+                        HabitStopwatchToggleSection(
                             habitName = selectedHabitName,
-                            timerEnabled = selectedHabitName in habitTimerHabits,
-                            onToggleHabitTimer = onToggleHabitTimer
+                            stopwatchEnabled = selectedHabitName in habitTimerHabits,
+                            onToggleHabitStopwatch = onToggleHabitStopwatch
+                        )
+                    }
+
+                    // ── Habit Timer (tap → floating COUNTDOWN bubble) ──
+                    // Right below its stopwatch sibling; the two types are
+                    // mutually exclusive per habit (enforced by the toggles).
+                    if (selectedHabitName !in maxOneHabits) {
+                        com.example.tail.ui.timer.HabitCountdownTimerSection(
+                            habitName = selectedHabitName,
+                            timerEnabled = selectedHabitName in habitCountdown.enabledHabits,
+                            lengthSeconds = habitCountdown.seconds[selectedHabitName],
+                            onToggleHabitCountdown = habitCountdown.onToggle,
+                            onSetCountdownLength = habitCountdown.onSetLength
                         )
                     }
 

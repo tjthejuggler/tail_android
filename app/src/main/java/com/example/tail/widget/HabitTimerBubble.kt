@@ -4,13 +4,19 @@ import android.content.Context
 import android.content.Intent
 
 /**
- * Starts the per-habit "Habit Timer" bubble for [habitName] (edit-mode
- * toggle "Habit Timer"). The bubble shows the habit's own icon, starts the
- * habit's timer immediately, stays visible over every app, and a tap on it
- * stops & records the timer and then opens the habit's input window (or the
- * increment is recorded as part of the stop for plain habits).
+ * Starts the per-habit "Habit STOPWATCH" bubble for [habitName] (edit-mode
+ * toggle "⏱ Habit Stopwatch"). The bubble shows the habit's own icon, starts
+ * the habit's stopwatch immediately, stays visible over every app, and a tap
+ * on it stops & records the elapsed minutes and then opens the habit's input
+ * window (or the increment is recorded as part of the stop for plain habits).
+ *
+ * Naming: this type was called "Habit Timer" until the countdown type took
+ * that name (2026-12-21). The file name, the service action
+ * ([FloatingBubbleService.ACTION_HABIT_TIMER]) and the persisted settings
+ * field keep the legacy "timer" name for data compatibility; the countdown
+ * type is started by `com.example.tail.ui.timer.startHabitCountdownBubble`.
  */
-fun startHabitTimerBubble(context: Context, habitName: String) {
+fun startHabitStopwatchBubble(context: Context, habitName: String) {
     val intent = Intent(context, FloatingBubbleService::class.java)
         .setAction(FloatingBubbleService.ACTION_HABIT_TIMER)
         .putExtra(FloatingBubbleService.EXTRA_HABIT_NAME, habitName)

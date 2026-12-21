@@ -321,9 +321,12 @@ import kotlinx.coroutines.withContext
 // TextInputDialogState and RollForwardDialogState moved to
 // HabitGridTextDialogHost.kt (promoted to internal) so the extracted
 // text-input dialog host can reference them.
-// Grid is 8 columns × 10 rows = 80 cells
+// Grid is 8 columns × 11 rows = 88 cells (2026-12-21: was 8×10 = 80; every
+// derived constant below — GRID_ROWS, the shimmer spans, the lizard perch
+// solver — follows TOTAL_CELLS, and ui/grid/HabitCellList.kt is the single
+// place that bounds a screen's cell list to it)
 internal const val GRID_COLUMNS = 8
-internal const val TOTAL_CELLS = 80
+internal const val TOTAL_CELLS = 88
 
 // ── Tile-derived top-bar accents ──────────────────────────────────────────────
 // Two shades per habit colour tile image (wallpaper_gen/raw_habit_tiles —
@@ -621,7 +624,7 @@ data class SecondaryValueSettings(
 )
 
 /**
- * Main screen: 8×10 habit grid with top bar actions and day navigation.
+ * Main screen: 8×11 habit grid with top bar actions and day navigation.
  */
 
 
@@ -947,9 +950,12 @@ fun HabitGridScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var dialogHabit by remember { mutableStateOf<Habit?>(null) }
     // Timer-session review dialog: the habit name while the "minutes + end
-    // time" popup should show. Opened for a PAST-day tap on a timer habit
-    // (the bubble timer handles today's tap — see handleHabitTap).
+    // time" popup should show. Opened for a PAST-day tap on a Habit Stopwatch
+    // or Habit Timer habit (today's tap goes to the bubble — see handleHabitTap).
     var timerSessionDialogHabit by remember { mutableStateOf<String?>(null) }
+    // First-tap length dialog of the "Habit Timer" countdown type: the habit
+    // name while the compact length picker should show (ui/timer).
+    var countdownLengthDialogHabit by remember { mutableStateOf<String?>(null) }
     // Combo-input popup: the combo habit name while the popup should show.
     var comboDialogHabit by remember { mutableStateOf<String?>(null) }
     // Subtype increment dialog state
@@ -1207,20 +1213,44 @@ fun HabitGridScreen(
                 revealCellIndex = index
                 revealNonce++
             }
-            // Habit Timer feature: the tap starts the floating bubble timer
-            // (with the habit's icon) INSTEAD of the normal behaviour — the
-            // increment/input happens when the bubble is tapped to end the
-            // session. On a PAST day the same tap opens the timer-session
-            // review dialog ("how many minutes / what end time?") instead —
-            // logging a forgotten session without starting a live timer.
-            habit.name in settings.habitTimerHabits -> {
-                if (isToday) {
-                    if (android.provider.Settings.canDrawOverlays(context)) {
-                        com.example.tail.widget.startHabitTimerBubble(context, habit.name)
-                    } else {
+            // Habit Timer (COUNTDOWN) type: the tap starts the floating bubble
+            // in countdown mode INSTEAD of the normal behaviour — the full
+            // length is recorded when it reaches 0. The first tap with no
+            // remembered length opens the compact length dialog; later taps
+            // start immediately. On a PAST day the tap opens the timer-session
+            // review dialog instead (like the stopwatch) — no live countdown.
+            habit.name in settings.habitCountdownHabits -> {
+                val countdownSeconds = settings.habitCountdownSeconds[habit.name]
+                when {
+                    !isToday -> timerSessionDialogHabit = habit.name
+                    !android.provider.Settings.canDrawOverlays(context) -> {
                         android.widget.Toast.makeText(
                             context,
                             "Habit Timer needs the \"Display over other apps\" permission",
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
+                    }
+                    countdownSeconds == null -> countdownLengthDialogHabit = habit.name
+                    else -> com.example.tail.ui.timer.startHabitCountdownBubble(
+                        context, habit.name, countdownSeconds
+                    )
+                }
+            }
+            // Habit Stopwatch type (formerly "Habit Timer"): the tap starts the
+            // floating stopwatch bubble (with the habit's icon) INSTEAD of the
+            // normal behaviour — the increment/input happens when the bubble
+            // is tapped to end the session. On a PAST day the same tap opens
+            // the timer-session review dialog ("how many minutes / what end
+            // time?") instead — logging a forgotten session without starting a
+            // live stopwatch.
+            habit.name in settings.habitTimerHabits -> {
+                if (isToday) {
+                    if (android.provider.Settings.canDrawOverlays(context)) {
+                        com.example.tail.widget.startHabitStopwatchBubble(context, habit.name)
+                    } else {
+                        android.widget.Toast.makeText(
+                            context,
+                            "Habit Stopwatch needs the \"Display over other apps\" permission",
                             android.widget.Toast.LENGTH_LONG
                         ).show()
                     }
@@ -3334,6 +3364,16 @@ fun HabitGridScreen(
         )
     }
 
+    // First-tap length dialog of a "Habit Timer" habit (no remembered length
+    // yet) — Start remembers the length and launches the countdown bubble
+    // (see ui/timer/HabitTimerLengthDialog.kt).
+    com.example.tail.ui.timer.HabitTimerLengthDialogHost(
+        habit = countdownLengthDialogHabit,
+        context = context,
+        viewModel = viewModel,
+        onDismiss = { countdownLengthDialogHabit = null }
+    )
+
     // Timer-session review dialog ("minutes + end time") — opened by a
     // PAST-day tap on a timer habit (see handleHabitTap). Empty minutes +
     // noon: the user fills in how long the forgotten session was and when
@@ -4645,64 +4685,6 @@ internal fun gridCellIndexAt(gridState: LazyGridState, positionInGrid: Offset): 
     return bestIndex
 }
 
-/**
- * Live drag preview for a same-screen move: mirrors applyMove's shift-right
- * semantics but leaves BOTH the vacated source cell and the target cell
- * empty — the dragged habit itself floats under the finger as an overlay.
- */
-
-
-internal fun vacateMovePreview(names: List<String>, fromIdx: Int, toIdx: Int): List<String> {
-    if (fromIdx == toIdx || fromIdx !in names.indices) return names
-    val cur = names.toMutableList()
-    while (cur.size <= toIdx) cur.add("")
-    cur[fromIdx] = ""
-    if (cur[toIdx].isNotEmpty()) {
-        var emptySlot = -1
-        for (i in toIdx until cur.size) {
-            if (cur[i].isEmpty()) {
-                emptySlot = i
-                break
-            }
-        }
-        if (emptySlot < 0) {
-            cur.add("")
-            emptySlot = cur.size - 1
-        }
-        for (i in emptySlot downTo toIdx + 1) cur[i] = cur[i - 1]
-        cur[toIdx] = ""
-    }
-    return cur
-}
-
-/**
- * Live drag preview for a cross-screen drop: the dragged habit (not in
- * [names] yet) will land at [toIdx]; displaced habits shift right and the
- * landing cell is left empty for the floating overlay.
- */
-
-
-internal fun vacateInsertPreview(names: List<String>, toIdx: Int): List<String> {
-    val cur = names.toMutableList()
-    while (cur.size <= toIdx) cur.add("")
-    if (cur[toIdx].isNotEmpty()) {
-        var emptySlot = -1
-        for (i in toIdx until cur.size) {
-            if (cur[i].isEmpty()) {
-                emptySlot = i
-                break
-            }
-        }
-        if (emptySlot < 0) {
-            cur.add("")
-            emptySlot = cur.size - 1
-        }
-        for (i in emptySlot downTo toIdx + 1) cur[i] = cur[i - 1]
-        cur[toIdx] = ""
-    }
-    return cur
-}
-
 
 @Composable
 internal fun HabitGrid(
@@ -4772,12 +4754,15 @@ internal fun HabitGrid(
     /** Current idle-shimmer direction; null disables the shimmer. */
     shimmerDirection: (() -> ShimmerDirection)? = null
 ) {
-    // Build a list of TOTAL_CELLS nullable items (null = placeholder).
+    // Build the list of nullable items (null = placeholder), padded to WHOLE
+    // rows: the full 8×11 sheet (TOTAL_CELLS) is the minimum, and a list that
+    // outgrows it (a flat order with 88+ habits) rounds up to the next row
+    // instead of ending in a ragged partial one.
     // Habits with an empty name are embedded placeholders (moved to another screen) —
     // treat them as null so the grid renders a placeholder cell in their position.
     val cells: List<Habit?> = buildList {
         habits.forEach { habit -> add(if (habit.name.isEmpty()) null else habit) }
-        repeat(TOTAL_CELLS - habits.size) { add(null) }
+        repeat(gridCellCount(habits.size) - habits.size) { add(null) }
     }
 
     // Publish the real occupancy to the shared ghost-scene state so the

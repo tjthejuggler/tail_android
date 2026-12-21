@@ -1912,17 +1912,24 @@ data class AppSettings(
     val bubbleMultiTimerApps: Set<String> = emptySet(),
 
     /**
-     * Habits with the per-habit "Habit Timer" feature enabled (edit-mode
-     * toggle). Tapping such a habit in the grid does NOT increment/open its
-     * input dialog right away — instead a floating bubble (with the habit's
-     * own icon) appears and the habit's timer starts. The bubble stays over
-     * every app until tapped again; that tap stops the timer, records the
-     * minutes and then opens the habit's input window (text-input habits)
-     * or the increment happens as part of the stop (plain habits).
+     * Habits with the per-habit "Habit Stopwatch" type enabled (edit-mode
+     * toggle "⏱ Habit Stopwatch" — a tap-to-start stopwatch bubble). Tapping
+     * such a habit in the grid does NOT increment/open its input dialog
+     * right away — instead a floating bubble (with the habit's own icon)
+     * appears and the habit's stopwatch starts, counting UP. The bubble
+     * stays over every app until tapped again; that tap stops the clock,
+     * records the minutes and then opens the habit's input window
+     * (text-input habits) or the increment happens as part of the stop
+     * (plain habits).
      *
      * Enabling this forces the habit's minutes value ON (and minutes as the
      * primary value, sessions secondary); turning minutes OFF clears this
-     * set — a habit timer without the minutes value is meaningless.
+     * set — a stopwatch without the minutes value is meaningless.
+     *
+     * LEGACY NAME: this field, its DataStore key, the backup field and the
+     * bubble service's start action still say "timer" for data compatibility
+     * (existing installs and backups); the feature it enables is the "Habit
+     * Stopwatch". The countdown type is [habitCountdownHabits].
      */
     val habitTimerHabits: Set<String> = emptySet(),
 
@@ -2117,7 +2124,29 @@ data class AppSettings(
      * metric, written automatically from the day's snapshot — the same model
      * as [environmentHabitMetrics], so graphs work natively.
      */
-    val phoneUsageHabitMetrics: Map<String, String> = emptyMap()
+    val phoneUsageHabitMetrics: Map<String, String> = emptyMap(),
+
+    /**
+     * Habits with the per-habit "Habit Timer" type (a COUNTDOWN) enabled
+     * (edit-mode toggle "⏲ Habit Timer"). Tapping such a habit in the grid
+     * starts the floating bubble in countdown mode: it counts DOWN to a
+     * wall-clock end and, at zero, records the FULL length (rounded to whole
+     * minutes) as one session through the same write the "Habit Stopwatch"
+     * bubble uses when stopped.
+     * Stopping it early records the elapsed minutes instead. Mutually
+     * exclusive per habit with [habitTimerHabits] (the stopwatch): turning
+     * one type on turns the other off. Like the stopwatch it forces the
+     * minutes value ON with minutes as the primary value.
+     */
+    val habitCountdownHabits: Set<String> = emptySet(),
+
+    /**
+     * Remembered countdown length per habit, in SECONDS, for "Habit Timer":
+     * entered as hours / minutes / seconds on the first tap (length dialog)
+     * or in the edit-mode section. With no entry a tap opens the length
+     * dialog; afterwards a single tap starts the countdown with this length.
+     */
+    val habitCountdownSeconds: Map<String, Int> = emptyMap()
 )
 
 /** Fallback source for minutes-primary habits: no fallback on 0-minute days. */
@@ -2147,7 +2176,8 @@ fun effectiveMinutesEnabled(
     movieBridgeHabits: Set<String>,
     minutesPrimaryHabits: Set<String>,
     maxOneHabits: Set<String>,
-    habitTimerHabits: Set<String> = emptySet()
+    habitTimerHabits: Set<String> = emptySet(),
+    habitCountdownHabits: Set<String> = emptySet()
 ): Boolean {
     if (habitName in maxOneHabits) return false
     return habitName in minutesEnabledHabits ||
@@ -2156,7 +2186,8 @@ fun effectiveMinutesEnabled(
         habitName in mediaHabits ||
         habitName in movieBridgeHabits ||
         habitName in minutesPrimaryHabits ||
-        habitName in habitTimerHabits
+        habitName in habitTimerHabits ||
+        habitName in habitCountdownHabits
 }
 
 /** Default quick-increment amounts shown in the IncrementDialog when no custom amounts are set. */

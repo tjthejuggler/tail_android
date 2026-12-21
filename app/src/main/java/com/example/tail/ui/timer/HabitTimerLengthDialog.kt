@@ -1,0 +1,157 @@
+package com.example.tail.ui.timer
+
+import android.content.Context
+import android.provider.Settings
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import com.example.tail.ui.viewmodel.HabitViewModel
+import com.example.tail.ui.viewmodel.setHabitCountdownLength
+
+/**
+ * First-tap length dialog of the "Habit Timer" (countdown) type — opened when
+ * a Habit Timer habit is tapped while no length is remembered for it yet.
+ * Compact on purpose: the three clock inputs (hours / minutes / seconds,
+ * [CountdownLengthFields]) and one **Start** button. [onStart] receives the
+ * chosen length in seconds; it is never called with a value
+ * [countdownSecondsOf] rejects (Start stays disabled then).
+ *
+ * Same dark palette as the timer-session review dialog
+ * (`ui/grid/TimerSessionDialog.kt`); once a length has been chosen it is
+ * remembered per habit and later taps start the countdown immediately.
+ *
+ * @param onStart Called with the chosen length in seconds when Start is tapped.
+ * @param onDismiss Cancel / tap outside — nothing is remembered or started.
+ */
+@Composable
+fun HabitTimerLengthDialog(
+    habitName: String,
+    onStart: (seconds: Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var hours by remember { mutableStateOf("") }
+    var minutes by remember { mutableStateOf("") }
+    var seconds by remember { mutableStateOf("") }
+    val chosen = countdownSecondsOf(hours, minutes, seconds)
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                .padding(20.dp)
+        ) {
+            Text(
+                text = habitName,
+                color = Color(0xFFFFD700),
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = "⏲ Start a timer — how long?",
+                color = Color(0xFF888888),
+                fontSize = 11.sp
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+
+            CountdownLengthFields(
+                hours = hours,
+                minutes = minutes,
+                seconds = seconds,
+                onHoursChange = { hours = it },
+                onMinutesChange = { minutes = it },
+                onSecondsChange = { seconds = it }
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = chosen?.let { "Timer length — ${formatCountdownRemaining(it * 1_000L)}" }
+                    ?: "Enter a length (hours, minutes or seconds)",
+                color = if (chosen != null) Color(0xFFFFAA00) else Color(0xFF888888),
+                fontSize = 10.sp
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel", color = Color(0xFF888888))
+                }
+                Spacer(modifier = Modifier.width(4.dp))
+                Button(
+                    onClick = { chosen?.let(onStart) },
+                    enabled = chosen != null,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF5A3A00),
+                        disabledContainerColor = Color(0xFF2A2A2A)
+                    )
+                ) {
+                    Text(
+                        "Start",
+                        color = if (chosen != null) Color(0xFFFFAA00) else Color(0xFF777777)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Grid-side host of the first-tap length dialog: [habit] is the habit name
+ * while the dialog should show (null = hidden). **Start** remembers the
+ * chosen length for the habit ([setHabitCountdownLength]) and launches the
+ * countdown bubble — or toasts when the "Display over other apps" permission
+ * is missing, exactly like the stopwatch branch does.
+ */
+@Composable
+fun HabitTimerLengthDialogHost(
+    habit: String?,
+    context: Context,
+    viewModel: HabitViewModel,
+    onDismiss: () -> Unit
+) {
+    if (habit == null) return
+    HabitTimerLengthDialog(
+        habitName = habit,
+        onStart = { seconds ->
+            viewModel.setHabitCountdownLength(habit, seconds)
+            if (Settings.canDrawOverlays(context)) {
+                startHabitCountdownBubble(context, habit, seconds)
+            } else {
+                Toast.makeText(
+                    context,
+                    "Habit Timer needs the \"Display over other apps\" permission",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            onDismiss()
+        },
+        onDismiss = onDismiss
+    )
+}

@@ -115,6 +115,10 @@ import com.example.tail.data.secondaryValueKey
 import com.example.tail.data.secondaryValueSlotKey
 import com.example.tail.ui.common.HabitsDataChangedBus
 import com.example.tail.ui.common.renamedHabitIcons
+import com.example.tail.ui.grid.appendWithinGrid
+import com.example.tail.ui.grid.movedWithinGrid
+import com.example.tail.ui.grid.shiftAsideFor
+import com.example.tail.ui.timer.withStopwatchType
 import com.example.tail.widget.ChessDeferredGameReconciler
 import com.example.tail.widget.ChessReadinessLogStore
 import com.example.tail.widget.HabitListWidgetProvider
@@ -287,53 +291,45 @@ fun HabitViewModel.commitHabitMove(fromIdx: Int, toIdx: Int) {
  */
 fun HabitViewModel.commitCrossScreenDrag(habitName: String, targetScreenIndex: Int, targetCellIndex: Int) {
     if (habitName.isEmpty()) return
-    val screens = _habitScreens.value.toMutableList()
+    val screens = _habitScreens.value
     if (screens.isEmpty() || targetScreenIndex !in screens.indices) return
+    val updated = screens.toMutableList()
 
     // Remove from the source screen — a placeholder stays behind so the
     // source grid layout doesn't shift.
-    for (i in screens.indices) {
-        val idx = screens[i].habitNames.indexOf(habitName)
+    for (i in updated.indices) {
+        val idx = updated[i].habitNames.indexOf(habitName)
         if (idx >= 0) {
-            val names = screens[i].habitNames.toMutableList()
+            val names = updated[i].habitNames.toMutableList()
             names[idx] = ""
-            screens[i] = screens[i].copy(habitNames = names)
+            updated[i] = updated[i].copy(habitNames = names)
             break
         }
     }
 
     // Insert into the target screen at the requested cell, shifting
-    // displaced habits right until an empty slot is found.
-    val target = screens[targetScreenIndex]
+    // displaced habits right until an empty slot is found (never past the
+    // grid). A target with no free cell takes nothing at all: the plan is
+    // discarded below, so the source keeps its square too.
+    val target = updated[targetScreenIndex]
     val names = target.habitNames.toMutableList()
     while (names.size <= targetCellIndex) names.add("")
-    if (names[targetCellIndex].isEmpty()) {
-        names[targetCellIndex] = habitName
-    } else {
-        var emptySlot = -1
-        for (i in targetCellIndex until names.size) {
-            if (names[i].isEmpty()) {
-                emptySlot = i
-                break
-            }
-        }
-        if (emptySlot < 0) {
-            names.add("")
-            emptySlot = names.size - 1
-        }
-        for (i in emptySlot downTo targetCellIndex + 1) names[i] = names[i - 1]
-        names[targetCellIndex] = habitName
+    if (names[targetCellIndex].isNotEmpty()) {
+        val shifted = shiftAsideFor(names, targetCellIndex) ?: return
+        names.clear()
+        names.addAll(shifted)
     }
-    screens[targetScreenIndex] = target.copy(habitNames = names)
+    names[targetCellIndex] = habitName
+    updated[targetScreenIndex] = target.copy(habitNames = names)
 
-    _habitScreens.value = screens
+    _habitScreens.value = updated
     _activeScreenIndex.value = targetScreenIndex
     // Drag commit: clear any stale selection — on the new screen the old
     // index would point at an unrelated cell and open the wrong edit drawer.
     _selectedEditIndex.value = -1
     viewModelScope.launch {
         rebuildHabitList()
-        persistScreens(screens, targetScreenIndex)
+        persistScreens(updated, targetScreenIndex)
     }
 }
 
@@ -353,7 +349,9 @@ fun HabitViewModel.commitCrossScreenDrag(habitName: String, targetScreenIndex: I
  *
  * - If [toIdx] is a placeholder (empty string or beyond list end): simple swap/place.
  * - If [toIdx] is occupied by another habit: shift that habit and all subsequent
- *   habits one position to the right until an empty slot (or end of list) is found.
+ *   habits one position to the right until an empty slot (or end of list) is found —
+ *   never past the grid's last cell; a run that reaches it slides LEFT into the
+ *   nearest empty slot before the target instead (see movedWithinGrid).
  *
  * After the move the selection lands on [toIdx] when [selectDestination] is true
  * (tap-to-move); when false (drag commit) the selection is cleared so the edit
@@ -366,39 +364,9 @@ internal suspend fun HabitViewModel.applyMove(fromIdx: Int, toIdx: Int, selectDe
     if (screens.isNotEmpty()) {
         val screenIdx = _activeScreenIndex.value.coerceIn(0, screens.size - 1)
         val screen = screens[screenIdx]
-        val current = screen.habitNames.toMutableList()
-        if (fromIdx !in current.indices) return
-
-        // Pad list with empty strings up to toIdx if needed
-        while (current.size <= toIdx) current.add("")
-
-        val habitToMove = current[fromIdx]
-        current[fromIdx] = ""  // vacate source
-
-        if (current[toIdx].isEmpty()) {
-            // Target is empty — just place it there
-            current[toIdx] = habitToMove
-        } else {
-            // Target is occupied — shift habits right until we find an empty slot
-            // Find the first empty slot at or after toIdx
-            var emptySlot = -1
-            for (i in toIdx until current.size) {
-                if (current[i].isEmpty()) {
-                    emptySlot = i
-                    break
-                }
-            }
-            if (emptySlot < 0) {
-                // No empty slot found — append one at the end
-                current.add("")
-                emptySlot = current.size - 1
-            }
-            // Shift everything from toIdx..emptySlot-1 one step right
-            for (i in emptySlot downTo toIdx + 1) {
-                current[i] = current[i - 1]
-            }
-            current[toIdx] = habitToMove
-        }
+        // Shift-right into the nearest empty slot, never past the grid
+        // (see movedWithinGrid). No room at all — leave the screen as it is.
+        val current = movedWithinGrid(screen.habitNames, fromIdx, toIdx) ?: return
 
         val updatedScreen = screen.copy(habitNames = current)
         val updatedScreens = screens.toMutableList().also { it[screenIdx] = updatedScreen }
@@ -407,34 +375,7 @@ internal suspend fun HabitViewModel.applyMove(fromIdx: Int, toIdx: Int, selectDe
         rebuildHabitList()
         persistScreens(updatedScreens)
     } else {
-        val current = _habitOrder.value.toMutableList()
-        if (fromIdx !in current.indices) return
-
-        // Pad list with empty strings up to toIdx if needed
-        while (current.size <= toIdx) current.add("")
-
-        val habitToMove = current[fromIdx]
-        current[fromIdx] = ""  // vacate source
-
-        if (current[toIdx].isEmpty()) {
-            current[toIdx] = habitToMove
-        } else {
-            var emptySlot = -1
-            for (i in toIdx until current.size) {
-                if (current[i].isEmpty()) {
-                    emptySlot = i
-                    break
-                }
-            }
-            if (emptySlot < 0) {
-                current.add("")
-                emptySlot = current.size - 1
-            }
-            for (i in emptySlot downTo toIdx + 1) {
-                current[i] = current[i - 1]
-            }
-            current[toIdx] = habitToMove
-        }
+        val current = movedWithinGrid(_habitOrder.value, fromIdx, toIdx) ?: return
 
         _habitOrder.value = current
         _selectedEditIndex.value = if (selectDestination) toIdx else -1
@@ -653,7 +594,11 @@ fun HabitViewModel.moveHabitToScreen(targetScreenIndex: Int) {
     screens[currentScreenIdx] = currentScreen.copy(habitNames = habitNames)
 
     val targetScreen = screens[targetScreenIndex]
-    screens[targetScreenIndex] = targetScreen.copy(habitNames = targetScreen.habitNames + habitName)
+    // Onto the end of the target screen — inside the grid: a screen that
+    // already fills every cell takes the habit in its first placeholder.
+    screens[targetScreenIndex] = targetScreen.copy(
+        habitNames = appendWithinGrid(targetScreen.habitNames, habitName)
+    )
 
     _habitScreens.value = screens
     _selectedEditIndex.value = -1
@@ -1266,22 +1211,30 @@ fun HabitViewModel.toggleWidgetPersistentTimer(habitName: String) {
 }
 
 /**
- * Toggles the per-habit "Habit Timer" feature for [habitName] (edit-mode
- * toggle). When enabled, tapping the habit in the grid starts a floating
- * bubble timer (with the habit's icon) instead of the usual tap behaviour;
- * tapping the bubble again stops it, records the minutes and opens the
- * habit's input window / performs the increment.
+ * Toggles the per-habit "Habit Stopwatch" type for [habitName] (edit-mode
+ * toggle "⏱ Habit Stopwatch"; called "Habit Timer" before the countdown type
+ * took that name — the persisted field is still
+ * [com.example.tail.data.AppSettings.habitTimerHabits]). When enabled,
+ * tapping the habit in the grid starts a floating stopwatch bubble (with the
+ * habit's icon) instead of the usual tap behaviour; tapping the bubble again
+ * stops it, records the minutes and opens the habit's input window /
+ * performs the increment.
+ *
+ * The two tap-timer types are mutually exclusive per habit: enabling this
+ * turns the habit's "Habit Timer" countdown OFF
+ * ([toggleHabitCountdown] does the mirror).
  *
  * Enabling forces minutes ON and makes MINUTES the primary value (sessions
- * become the secondary/fallback) — the timer feeds the minutes slot. Turning
- * the minutes value OFF elsewhere automatically clears this flag.
+ * become the secondary/fallback) — the stopwatch feeds the minutes slot.
+ * Turning the minutes value OFF elsewhere automatically clears this flag.
  */
-fun HabitViewModel.toggleHabitTimer(habitName: String) {
+fun HabitViewModel.toggleHabitStopwatch(habitName: String) {
     viewModelScope.launch {
         val s = _settings.value
         if (habitName in s.maxOneHabits) return@launch
         val enabling = habitName !in s.habitTimerHabits
-        val timers = if (enabling) s.habitTimerHabits + habitName else s.habitTimerHabits - habitName
+        val types = withStopwatchType(s.habitTimerHabits, s.habitCountdownHabits, habitName, enabling)
+        val timers = types.stopwatch
         var minutes = s.minutesEnabledHabits
         var primary = s.widgetTimerMinutesPrimary
         if (enabling) {
@@ -1289,10 +1242,12 @@ fun HabitViewModel.toggleHabitTimer(habitName: String) {
             if (habitName !in primary) primary = primary + habitName
         }
         settingsRepo.saveHabitTimerHabits(timers)
+        if (types.countdown != s.habitCountdownHabits) settingsRepo.saveHabitCountdownHabits(types.countdown)
         if (minutes != s.minutesEnabledHabits) settingsRepo.saveMinutesEnabledHabits(minutes)
         if (primary != s.widgetTimerMinutesPrimary) settingsRepo.saveWidgetTimerMinutesPrimary(primary)
         _settings.value = s.copy(
             habitTimerHabits = timers,
+            habitCountdownHabits = types.countdown,
             minutesEnabledHabits = minutes,
             widgetTimerMinutesPrimary = primary
         )
@@ -1903,6 +1858,9 @@ fun HabitViewModel.renameHabit(oldName: String, newName: String) {
                 widgetPersistentTimerHabits = settings.widgetPersistentTimerHabits.replaceElement(oldName, newName),
                 minutesEnabledHabits = settings.minutesEnabledHabits.replaceElement(oldName, newName),
                 minutesPrimaryFallbacks = settings.minutesPrimaryFallbacks.replaceKey(oldName, newName),
+                habitTimerHabits = settings.habitTimerHabits.replaceElement(oldName, newName),
+                habitCountdownHabits = settings.habitCountdownHabits.replaceElement(oldName, newName),
+                habitCountdownSeconds = settings.habitCountdownSeconds.replaceKey(oldName, newName),
                 mapMainHabit = if (settings.mapMainHabit == oldName) newName else settings.mapMainHabit
             )
             
@@ -1980,6 +1938,9 @@ fun HabitViewModel.renameHabit(oldName: String, newName: String) {
             settingsRepo.saveWidgetPersistentTimerHabits(newSettings.widgetPersistentTimerHabits)
             settingsRepo.saveMinutesEnabledHabits(newSettings.minutesEnabledHabits)
             settingsRepo.saveMinutesPrimaryFallbacks(newSettings.minutesPrimaryFallbacks)
+            settingsRepo.saveHabitTimerHabits(newSettings.habitTimerHabits)
+            settingsRepo.saveHabitCountdownHabits(newSettings.habitCountdownHabits)
+            settingsRepo.saveHabitCountdownSeconds(newSettings.habitCountdownSeconds)
             settingsRepo.saveMapMainHabit(newSettings.mapMainHabit)
             
             // Rename in the internal timestamp file so historical timestamps survive

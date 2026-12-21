@@ -2909,7 +2909,8 @@ fun HabitViewModel.isMinutesEnabled(habitName: String): Boolean {
         s.bridgeMovieHabits,
         s.widgetTimerMinutesPrimary,
         s.maxOneHabits,
-        s.habitTimerHabits
+        s.habitTimerHabits,
+        s.habitCountdownHabits
     )
 }
 
@@ -2966,6 +2967,7 @@ fun HabitViewModel.toggleMinutesEnabled(habitName: String) {
         var fallback = s.secondaryValueFallbackHabits
         var mpFallbacks = s.minutesPrimaryFallbacks
         var timers = s.habitTimerHabits
+        var countdowns = s.habitCountdownHabits
         if (!enabling) {
             if (habitName in primary) primary = primary - habitName
             if (habitName in mpFallbacks) mpFallbacks = mpFallbacks - habitName
@@ -2974,10 +2976,11 @@ fun HabitViewModel.toggleMinutesEnabled(habitName: String) {
             val legacyFallbackSource = habitName in s.secondaryValueHabits ||
                 !cachedPhoneDb[secondaryValueKey(habitName)].isNullOrEmpty()
             if (habitName in fallback && !legacyFallbackSource) fallback = fallback - habitName
-            // Turning minutes OFF also turns the per-habit timer OFF — the
-            // habit-timer bubble feeds the minutes slot, so it cannot work
-            // without the minutes value.
+            // Turning minutes OFF also turns the per-habit tap timers OFF —
+            // the stopwatch bubble and the countdown bubble both feed the
+            // minutes slot, so neither can work without the minutes value.
             if (habitName in timers) timers = timers - habitName
+            if (habitName in countdowns) countdowns = countdowns - habitName
         }
         settingsRepo.saveMinutesEnabledHabits(minutes)
         if (primary != s.widgetTimerMinutesPrimary) {
@@ -2992,12 +2995,16 @@ fun HabitViewModel.toggleMinutesEnabled(habitName: String) {
         if (timers != s.habitTimerHabits) {
             settingsRepo.saveHabitTimerHabits(timers)
         }
+        if (countdowns != s.habitCountdownHabits) {
+            settingsRepo.saveHabitCountdownHabits(countdowns)
+        }
         _settings.value = s.copy(
             minutesEnabledHabits = minutes,
             widgetTimerMinutesPrimary = primary,
             secondaryValueFallbackHabits = fallback,
             minutesPrimaryFallbacks = mpFallbacks,
-            habitTimerHabits = timers
+            habitTimerHabits = timers,
+            habitCountdownHabits = countdowns
         )
         rebuildHabitList()
     }

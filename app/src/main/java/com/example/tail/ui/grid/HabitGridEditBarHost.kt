@@ -76,7 +76,9 @@ import com.example.tail.ui.viewmodel.toggleCustomInput
 import com.example.tail.ui.viewmodel.toggleRecordNotif
 import com.example.tail.ui.viewmodel.toggleCustomPointRanges
 import com.example.tail.ui.viewmodel.toggleDisabledHabit
-import com.example.tail.ui.viewmodel.toggleHabitTimer
+import com.example.tail.ui.viewmodel.toggleHabitStopwatch
+import com.example.tail.ui.viewmodel.toggleHabitCountdown
+import com.example.tail.ui.viewmodel.setHabitCountdownLength
 import com.example.tail.ui.viewmodel.toggleInvertedBinary
 import com.example.tail.ui.viewmodel.toggleLockWidgetHabit
 import com.example.tail.ui.viewmodel.toggleMealHabit
@@ -519,7 +521,13 @@ internal fun EditBarHost(
             viewModel.setWidgetTimerPrimaryValue(name, minutesPrimary)
         },
         habitTimerHabits = settings.habitTimerHabits,
-        onToggleHabitTimer = { name -> viewModel.toggleHabitTimer(name) },
+        onToggleHabitStopwatch = { name -> viewModel.toggleHabitStopwatch(name) },
+        habitCountdown = com.example.tail.ui.timer.HabitCountdownBinding(
+            enabledHabits = settings.habitCountdownHabits,
+            seconds = settings.habitCountdownSeconds,
+            onToggle = { name -> viewModel.toggleHabitCountdown(name) },
+            onSetLength = { name, seconds -> viewModel.setHabitCountdownLength(name, seconds) }
+        ),
         minutesEnabled = selectedHabitName?.let {
             viewModel.isMinutesEnabled(it)
         } ?: false,
@@ -540,6 +548,39 @@ internal fun EditBarHost(
         onGetInvertPreview = { name -> viewModel.getInvertPreview(name) }
     )
 
+    EditBarTextPopups(
+        viewModel = viewModel,
+        settings = settings,
+        optionsEditorHabit = optionsEditorHabit,
+        optionsEditorSingles = optionsEditorSingles,
+        optionsEditorGroupings = optionsEditorGroupings,
+        characteristicsEditorHabit = characteristicsEditorHabit,
+        characteristicsEditorSingles = characteristicsEditorSingles,
+        reloadOptionsEditor = { reloadOptionsEditor(it) },
+        onCloseOptionsEditor = { optionsEditorHabit = null },
+        onCloseCharacteristicsEditor = { characteristicsEditorHabit = null }
+    )
+}
+
+/**
+ * The edit bar's two text-input popups, split out of [EditBarHost] (2026-12-21):
+ * the "Habit Timer" section's parameters pushed that composable's body past
+ * the JVM's 64 KB method limit, so everything that is not the control bar
+ * itself lives here.
+ */
+@Composable
+private fun EditBarTextPopups(
+    viewModel: HabitViewModel,
+    settings: com.example.tail.data.AppSettings,
+    optionsEditorHabit: String?,
+    optionsEditorSingles: List<Pair<String, Int>>,
+    optionsEditorGroupings: List<Pair<String, Int>>,
+    characteristicsEditorHabit: String?,
+    characteristicsEditorSingles: List<String>,
+    reloadOptionsEditor: (String) -> Unit,
+    onCloseOptionsEditor: () -> Unit,
+    onCloseCharacteristicsEditor: () -> Unit
+) {
     // ── Text-input options editor popup (large, retro-rename + descriptions) ──
     val editorHabit = optionsEditorHabit
     if (editorHabit != null) {
@@ -568,7 +609,7 @@ internal fun EditBarHost(
             onUnhideGrouping = { grouping ->
                 viewModel.unhideTextOptionGrouping(editorHabit, grouping)
             },
-            onDismiss = { optionsEditorHabit = null }
+            onDismiss = onCloseOptionsEditor
         )
     }
 
@@ -584,7 +625,7 @@ internal fun EditBarHost(
             onApplyAssignments = { assignments ->
                 viewModel.applyTextOptionCharacteristics(charsHabit, assignments)
             },
-            onDismiss = { characteristicsEditorHabit = null }
+            onDismiss = onCloseCharacteristicsEditor
         )
     }
 }

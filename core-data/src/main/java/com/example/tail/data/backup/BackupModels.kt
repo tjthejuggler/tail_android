@@ -274,8 +274,11 @@ data class SettingsSection(
     val timelineExcludedHabits: List<String> = emptyList(),
     // Scheduled asks (daily notification prompts)
     val habitScheduleTimes: Map<String, String> = emptyMap(),
-    // Habit timers
+    // Habit stopwatches (legacy field name from before the rename)
     val habitTimerHabits: List<String> = emptyList(),
+    // Per-habit "Habit Timer" countdown type: habits with it enabled + remembered length (seconds)
+    val habitCountdownHabits: List<String> = emptyList(),
+    val habitCountdownSeconds: Map<String, Int> = emptyMap(),
     // Lock-widget exclusion list
     val lockWidgetExcludedHabits: List<String> = emptyList(),
     // Media habits (playback tracking) + per-habit media app overrides

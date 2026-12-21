@@ -360,8 +360,14 @@ private val KEY_WIDGET_TIMER_MINUTES_PRIMARY = stringSetPreferencesKey("widget_t
 // Habits with the "Persistent Timer" sub-option of Use Widget enabled —
 // their bubble timer keeps running across app switches / screen-off.
 private val KEY_WIDGET_PERSISTENT_TIMER_HABITS = stringSetPreferencesKey("widget_persistent_timer_habits")
-// Habits with the per-habit "Habit Timer" (tap → floating bubble timer) enabled
+// Habits with the per-habit "Habit Stopwatch" (tap → floating bubble that
+// counts up) enabled. Legacy key name: the feature was called "Habit Timer"
+// when the key was introduced — kept for data compatibility.
 private val KEY_HABIT_TIMER_HABITS = stringSetPreferencesKey("habit_timer_habits")
+// Per-habit "Habit Timer" (tap → floating COUNTDOWN bubble): habits with the
+// type enabled, and the remembered length per habit in SECONDS as a "habitName\x00seconds" kv string.
+private val KEY_HABIT_COUNTDOWN_HABITS = stringSetPreferencesKey("habit_countdown_habits")
+private val KEY_HABIT_COUNTDOWN_SECONDS = stringPreferencesKey("habit_countdown_seconds")
 // Habits with the first-class minutes value explicitly enabled (opt-in toggle)
 private val KEY_MINUTES_ENABLED_HABITS = stringSetPreferencesKey("minutes_enabled_habits")
 // Per-habit fallback source for minutes-primary habits (habit → none/sessions/value2),
@@ -459,9 +465,13 @@ private fun migrateLinkedHabitsStr(raw: String, map: Map<String, String> = HABIT
 
 // Serialisation helpers for HabitScreen list.
 // Format: each screen is "id\tname\thabit1|habit2|habit3", screens separated by "\n"
+// Trailing empty placeholders are NOT kept: cells past the end of a list are
+// empty anyway, and lists that had outgrown the app's habit grid with them
+// rendered a ragged extra row.
 private fun encodeScreens(screens: List<HabitScreen>): String =
     screens.joinToString("\n") { screen ->
-        val habitsStr = screen.habitNames.joinToString("|") { it.replace("|", "\\|") }
+        val habitsStr = screen.habitNames.dropLastWhile { it.isEmpty() }
+            .joinToString("|") { it.replace("|", "\\|") }
         "${screen.id}\t${screen.name}\t$habitsStr"
     }
 
@@ -474,6 +484,7 @@ private fun decodeScreens(raw: String): List<HabitScreen> {
         val name = parts[1]
         val habits = if (parts[2].isEmpty()) emptyList()
         else parts[2].split(Regex("(?<!\\\\)\\|")).map { it.replace("\\|", "|") }
+            .dropLastWhile { it.isEmpty() }
         HabitScreen(id = id, name = name, habitNames = habits)
     }
 }
@@ -1385,6 +1396,8 @@ class SettingsRepository(private val context: Context) {
             widgetTimerMinutesPrimary = prefs[KEY_WIDGET_TIMER_MINUTES_PRIMARY] ?: emptySet(),
             widgetPersistentTimerHabits = prefs[KEY_WIDGET_PERSISTENT_TIMER_HABITS] ?: emptySet(),
             habitTimerHabits = prefs[KEY_HABIT_TIMER_HABITS] ?: emptySet(),
+            habitCountdownHabits = prefs[KEY_HABIT_COUNTDOWN_HABITS] ?: emptySet(),
+            habitCountdownSeconds = decodeIntMap(prefs[KEY_HABIT_COUNTDOWN_SECONDS] ?: ""),
             minutesEnabledHabits = prefs[KEY_MINUTES_ENABLED_HABITS] ?: emptySet(),
             minutesPrimaryFallbacks = decodeFileUriMap(prefs[KEY_MINUTES_PRIMARY_FALLBACKS] ?: ""),
             mediaHabits = prefs[KEY_MEDIA_HABITS] ?: emptySet(),
@@ -2444,9 +2457,25 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit { prefs -> prefs[KEY_MINUTES_ENABLED_HABITS] = habits }
     }
 
-    /** Saves the set of habits with the per-habit "Habit Timer" enabled. */
+    /**
+     * Saves the set of habits with the per-habit "Habit Stopwatch" enabled
+     * (legacy method name — the stopwatch was called "Habit Timer" when the
+     * `habit_timer_habits` key was introduced; the key is kept as is).
+     */
     suspend fun saveHabitTimerHabits(habits: Set<String>) {
         context.dataStore.edit { prefs -> prefs[KEY_HABIT_TIMER_HABITS] = habits }
+    }
+
+    /** Saves the set of habits with the per-habit "Habit Timer" (countdown) type enabled. */
+    suspend fun saveHabitCountdownHabits(habits: Set<String>) {
+        context.dataStore.edit { prefs -> prefs[KEY_HABIT_COUNTDOWN_HABITS] = habits }
+    }
+
+    /** Saves the remembered "Habit Timer" countdown length per habit (seconds). */
+    suspend fun saveHabitCountdownSeconds(seconds: Map<String, Int>) {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_HABIT_COUNTDOWN_SECONDS] = encodeIntMap(seconds)
+        }
     }
 
     /** Saves the per-habit fallback source for minutes-primary habits. */

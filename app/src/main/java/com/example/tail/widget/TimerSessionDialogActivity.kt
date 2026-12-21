@@ -21,7 +21,8 @@ import java.time.LocalDate
 /**
  * Transparent trampoline activity: the timer-session review dialog
  * ([TimerSessionDialog]) shown OUTSIDE the main app — the floating bubble
- * opens it when a habit timer is stopped. The dialog opens prefilled with
+ * opens it when a Habit Stopwatch bubble (or a Habit Timer countdown stopped
+ * early) is tapped. The dialog opens prefilled with
  * the timer's result (elapsed minutes + the stop time), so the common case
  * is a single "Save" tap; the user can adjust either value first.
  *
@@ -68,10 +69,12 @@ class TimerSessionDialogActivity : ComponentActivity() {
                 var allowed by remember { mutableStateOf<Boolean?>(null) }
                 LaunchedEffect(habitName) {
                     val s = SettingsRepository(applicationContext).settingsFlow.first()
-                    // Gate: only the app's timer/minutes habits use the review
-                    // dialog. Anything else (stale intent, renamed habit)
-                    // finishes quietly — the bubble already cleared the timer.
+                    // Gate: only the app's timer/minutes habits (stopwatch,
+                    // countdown, widget timers) use the review dialog.
+                    // Anything else (stale intent, renamed habit) finishes
+                    // quietly — the bubble already cleared the timer.
                     allowed = habitName in s.habitTimerHabits ||
+                        habitName in s.habitCountdownHabits ||
                         habitName in s.widgetTimerMinutesPrimary ||
                         habitName in s.minutesEnabledHabits
                     if (allowed == false) finish()

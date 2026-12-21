@@ -128,12 +128,13 @@ fun isSpecialFlowHabit(name: String, s: AppSettings): Boolean =
 
 /**
  * True when a tap on the habit is not a plain "log one" action the flash
- * could replay: combo batch popup, floating timer, episode / soreness /
- * blood-test dialogs.
+ * could replay: combo batch popup, floating stopwatch / countdown bubbles,
+ * episode / soreness / blood-test dialogs.
  */
 private fun isUnreplayableTap(name: String, s: AppSettings): Boolean =
     name in s.comboInputHabits ||
         name in s.habitTimerHabits ||
+        name in s.habitCountdownHabits ||
         name in s.episodeHabits ||
         name.equals("Sick", ignoreCase = true) ||
         isSorenessHabit(name) ||

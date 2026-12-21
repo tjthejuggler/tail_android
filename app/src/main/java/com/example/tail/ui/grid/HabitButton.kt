@@ -96,7 +96,7 @@ enum class HabitSpecialBadge {
 }
 
 /**
- * A single habit cell in the 8×10 grid.
+ * A single habit cell in the 8×11 grid.
  *
  * Layout:
  *   Top-left:     all-time high day count

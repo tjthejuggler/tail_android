@@ -107,6 +107,9 @@ data class HabitRestorePreview(
  *      tail_chess_freeplay, tail_chess_pending_games, tail_chess_puzzle_rush,
  *      tail_podcast_tracker, tail_env_backlog, tail_stats_overlay,
  *      tail_floating_bubble
+ *  16. 2026-12-21: per-habit "Habit Timer" (countdown) type — the habits with
+ *      it enabled and the remembered length per habit (the stopwatch set,
+ *      `habitTimerHabits`, had been included since the 2026-10 audit).
  *
  * Things deliberately NOT backed up (because they are derived / re-fetchable):
  *   - Screens-layout relay file (regenerated whenever screens change)
@@ -1038,6 +1041,8 @@ class BackupManager(
         settingsRepo.saveTimelineExcludedHabits(s.timelineExcludedHabits.toSet())
         settingsRepo.saveHabitScheduleTimes(s.habitScheduleTimes)
         settingsRepo.saveHabitTimerHabits(s.habitTimerHabits.toSet())
+        settingsRepo.saveHabitCountdownHabits(s.habitCountdownHabits.toSet())
+        settingsRepo.saveHabitCountdownSeconds(s.habitCountdownSeconds)
         settingsRepo.saveLockWidgetExcludedHabits(s.lockWidgetExcludedHabits.toSet())
         settingsRepo.saveMediaHabits(s.mediaHabits.toSet())
         settingsRepo.saveMediaApps(s.mediaApps)
@@ -1497,6 +1502,8 @@ class BackupManager(
         timelineExcludedHabits = s.timelineExcludedHabits.toList(),
         habitScheduleTimes = s.habitScheduleTimes,
         habitTimerHabits = s.habitTimerHabits.toList(),
+        habitCountdownHabits = s.habitCountdownHabits.toList(),
+        habitCountdownSeconds = s.habitCountdownSeconds,
         lockWidgetExcludedHabits = s.lockWidgetExcludedHabits.toList(),
         mediaHabits = s.mediaHabits.toList(),
         mediaApps = s.mediaApps
