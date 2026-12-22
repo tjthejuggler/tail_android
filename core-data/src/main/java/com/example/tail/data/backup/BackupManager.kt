@@ -17,8 +17,7 @@ import com.example.tail.data.TextInputRepository
 import com.example.tail.data.TimedDataRepository
 import com.example.tail.data.TimedEntry
 import com.example.tail.data.debug.DebugPreferences
-import com.example.tail.data.debug.NoteType
-import com.example.tail.data.debug.SavedNote
+import com.example.tail.data.debug.DevItemJson
 import com.google.gson.GsonBuilder
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
@@ -351,26 +350,15 @@ class BackupManager(
         )
     }
 
-    private fun readDebugSection(): DebugSection {
-        val savedNotes = debugPrefs.loadSavedNotes().map { sn ->
-            DebugSavedNoteBackup(
-                id = sn.id,
-                timestamp = sn.timestamp,
-                screenRoute = sn.screenRoute,
-                screenLabel = sn.screenLabel,
-                sourceFile = sn.sourceFile,
-                sourceFunctions = sn.sourceFunctions,
-                noteType = sn.noteType.name,
-                noteText = sn.noteText
-            )
-        }
-        return DebugSection(
-            debugModeEnabled = debugPrefs.debugModeEnabled,
-            debugFileDirUri = debugPrefs.debugFileDirUri,
-            savedNotes = savedNotes,
-            debugTailJson = readInternalFileText("debug_tail.json")
-        )
-    }
+    private fun readDebugSection(): DebugSection = DebugSection(
+        debugModeEnabled = debugPrefs.debugModeEnabled,
+        debugFileDirUri = debugPrefs.debugFileDirUri,
+        devItemsJson = DevItemJson.encode(debugPrefs.loadDevItems()),
+        devSideKeyEnabled = debugPrefs.devSideKeyEnabled,
+        devIgnoredApps = debugPrefs.ignoredApps.sorted(),
+        savedNotes = emptyList(),
+        debugTailJson = readInternalFileText("debug_tail.json")
+    )
 
     /** Reads a text file from [context.filesDir], or null if missing/unreadable. */
     private fun readInternalFileText(name: String): String? {
@@ -1085,20 +1073,23 @@ class BackupManager(
     private fun applyDebug(d: DebugSection) {
         debugPrefs.debugModeEnabled = d.debugModeEnabled
         debugPrefs.debugFileDirUri = d.debugFileDirUri
-        val notes = d.savedNotes.mapNotNull { sn ->
-            val type = runCatching { NoteType.valueOf(sn.noteType) }.getOrNull() ?: return@mapNotNull null
-            SavedNote(
-                id = sn.id,
-                timestamp = sn.timestamp,
-                screenRoute = sn.screenRoute,
-                screenLabel = sn.screenLabel,
-                sourceFile = sn.sourceFile,
-                sourceFunctions = sn.sourceFunctions,
-                noteType = type,
-                noteText = sn.noteText
-            )
-        }
-        debugPrefs.saveSavedNotes(notes)
+        debugPrefs.devSideKeyEnabled = d.devSideKeyEnabled ?: true
+        d.devIgnoredApps?.let { debugPrefs.ignoredApps = it.toSet() }
+        // The popup's items as it wrote them. A backup from before the popup
+        // has the older "saved notes" instead; those come back as drafts for
+        // Tail. (Gson leaves what a backup lacks as null, whatever the Kotlin
+        // default says — hence the nullable types and orEmpty here.)
+        val items = d.devItemsJson?.takeIf { it.isNotBlank() }?.let(DevItemJson::decode).orEmpty()
+            .ifEmpty {
+                d.savedNotes.orEmpty().mapNotNull { sn ->
+                    DevItemJson.fromLegacyNote(
+                        id = sn.id, timestamp = sn.timestamp, screenRoute = sn.screenRoute,
+                        screenLabel = sn.screenLabel, sourceFile = sn.sourceFile,
+                        sourceFunctions = sn.sourceFunctions, noteType = sn.noteType, noteText = sn.noteText
+                    )
+                }
+            }
+        debugPrefs.saveDevItems(items)
         debugPrefs.refresh()
         d.debugTailJson?.let { json ->
             try {

@@ -329,6 +329,12 @@ data class LocationsSection(
 data class DebugSection(
     val debugModeEnabled: Boolean = false,
     val debugFileDirUri: String = "",
+    /** The dev popup's items (bugs, features, replies) as the app stores them — see DevItemJson. */
+    val devItemsJson: String? = null,
+    /** Null in a backup made before the side-key switch existed; it was on by default then too. */
+    val devSideKeyEnabled: Boolean? = null,
+    val devIgnoredApps: List<String>? = null,
+    /** Written until 2026-12 as the bubble's saved notes; read back since, as items. */
     val savedNotes: List<DebugSavedNoteBackup> = emptyList(),
     /** Raw content of `files/debug_tail.json` (submitted debug notes archive), or null. */
     val debugTailJson: String? = null

@@ -40,7 +40,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.BarChart
-import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -113,6 +112,7 @@ import com.example.tail.data.backup.AutoBackupManager
 import com.example.tail.data.backup.BackupManager
 import com.example.tail.data.backup.GoogleDriveManager
 import com.example.tail.data.debug.DebugPreferences
+import com.example.tail.data.debug.DevRepository
 import com.example.tail.ui.viewmodel.saveAiIconSettings
 import com.example.tail.ui.viewmodel.setChessReadinessVersion
 import com.example.tail.ui.viewmodel.saveBridgeSettings
@@ -301,20 +301,6 @@ fun SettingsScreen(
         }
     }
 
-    // Picker for debug output directory — needs read+write for debug_tail.json
-    val debugDirLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            context.contentResolver.takePersistableUriPermission(
-                uri,
-                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                    android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            )
-            debugPrefs.debugFileDirUri = uri.toString()
-        }
-    }
-
     // Picker for the wallpaper image directory (result_1.png … result_N.png) —
     // read-only access is enough, the app only decodes the images.
     val wallpaperDirLauncher = rememberLauncherForActivityResult(
@@ -499,10 +485,12 @@ fun SettingsScreen(
                     SettingsSubSectionDivider()
                     DebugModeCard(
                         debugModeEnabled = debugSnapshot.debugModeEnabled,
-                        debugFileDirUri = debugSnapshot.debugFileDirUri,
-                        onToggleDebugMode = { debugPrefs.debugModeEnabled = it },
-                        onChooseDirectory = { debugDirLauncher.launch(null) },
-                        onClearDirectory = { debugPrefs.debugFileDirUri = "" }
+                        onToggleDebugMode = { debugPrefs.debugModeEnabled = it }
+                    )
+                    SettingsSubSectionDivider()
+                    DevSideKeyCard(
+                        debugPrefs = debugPrefs,
+                        devRepo = DevRepository.get(context)
                     )
                 }
             }
@@ -3751,10 +3739,7 @@ private val DebugGray = Color(0xFF666666)
 @Composable
 private fun DebugModeCard(
     debugModeEnabled: Boolean,
-    debugFileDirUri: String,
-    onToggleDebugMode: (Boolean) -> Unit,
-    onChooseDirectory: () -> Unit,
-    onClearDirectory: () -> Unit
+    onToggleDebugMode: (Boolean) -> Unit
 ) {
     Column(
         modifier = Modifier.fillMaxWidth()
@@ -3762,7 +3747,8 @@ private fun DebugModeCard(
         Text("🐛 Debug Mode", fontWeight = FontWeight.Bold, fontSize = 16.sp)
         Text(
             "Show a floating bubble on every screen. Tap it to log bugs, features, or notes " +
-                "that are saved with the current screen's source file info to debug_tail.json.",
+                "with the current screen's source file info, then submit them: the laptop runs " +
+                "them as one OpenCode job and installs the result on this phone.",
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -3789,60 +3775,6 @@ private fun DebugModeCard(
                     checkedThumbColor = Color.White
                 )
             )
-        }
-
-        // File directory (only shown when debug mode is on)
-        if (debugModeEnabled) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                "Choose the folder where debug_tail.json will be written.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    if (debugFileDirUri.isNotBlank()) {
-                        val displayPath = try {
-                            Uri.parse(debugFileDirUri).lastPathSegment ?: debugFileDirUri
-                        } catch (_: Exception) { debugFileDirUri }
-                        Text(
-                            text = "📁 $displayPath",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = DebugGray,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    } else {
-                        Text(
-                            text = "Using internal storage (default)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (debugFileDirUri.isNotBlank()) {
-                        IconButton(onClick = onClearDirectory, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.Default.Clear, contentDescription = "Clear", modifier = Modifier.size(16.dp))
-                        }
-                    }
-                    Button(
-                        onClick = onChooseDirectory,
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            if (debugFileDirUri.isNotBlank()) "Change" else "Choose Folder",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                }
-            }
         }
     }
 }

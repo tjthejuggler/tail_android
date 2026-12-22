@@ -171,6 +171,105 @@ class BridgeClient {
     }
 
     /**
+     * POSTs JSON like [post], but reports the HTTP status code and parses
+     * the body whatever the status — for endpoints that answer 202 Accepted
+     * (dev-bubble jobs), or whose 4xx/5xx body carries the reason
+     * (`{"detail": "OpenCode is not installed on this machine"}`) that the
+     * caller shows the user.
+     *
+     * @return null on transport error, else (status code, parsed body or null)
+     */
+    suspend fun postWithStatus(
+        bridgeUrl: String,
+        token: String,
+        path: String,
+        body: JSONObject,
+        readTimeoutMs: Int = READ_TIMEOUT
+    ): Pair<Int, JSONObject?>? = withContext(Dispatchers.IO) {
+        try {
+            val cleanUrl = bridgeUrl.trim().trimEnd('/')
+            val url = URL("$cleanUrl/api/v1/$path")
+            val conn = url.openConnection() as HttpURLConnection
+            conn.connectTimeout = CONNECT_TIMEOUT
+            conn.readTimeout = readTimeoutMs
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.setRequestProperty("X-App-Auth", token)
+            conn.setRequestProperty("User-Agent", USER_AGENT)
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+
+            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+
+            val code = conn.responseCode
+            val text = try {
+                if (code in 200..299) conn.inputStream.bufferedReader().readText()
+                else conn.errorStream?.bufferedReader()?.readText()?.take(500) ?: ""
+            } catch (e: Exception) {
+                ""
+            }
+            conn.disconnect()
+            val json = if (text.isNotBlank()) {
+                try { JSONObject(text) } catch (_: Exception) { null }
+            } else null
+            code to json
+        } catch (e: Exception) {
+            Log.w(TAG, "POST failed for '$path': ${e.message}")
+            null
+        }
+    }
+
+    /**
+     * One request, any method, the body left as text — for the endpoints
+     * the others cannot serve: those answering a JSON *array* (dev/jobs),
+     * a DELETE with no body (dev/projects/link), and the dev routes, whose
+     * 4xx/5xx body carries the whole reason the user needs to read
+     * (fetchWithStatus cuts it to 200 characters and parses only a 200).
+     *
+     * @param body  JSON text, or null for no body (GET, DELETE)
+     * @return null on transport error, else (status code, response text or null)
+     */
+    suspend fun request(
+        bridgeUrl: String,
+        token: String,
+        method: String,
+        path: String,
+        body: String? = null,
+        readTimeoutMs: Int = READ_TIMEOUT
+    ): Pair<Int, String?>? = withContext(Dispatchers.IO) {
+        try {
+            val cleanUrl = bridgeUrl.trim().trimEnd('/')
+            val url = URL("$cleanUrl/api/v1/$path")
+            val conn = url.openConnection() as HttpURLConnection
+            conn.connectTimeout = CONNECT_TIMEOUT
+            conn.readTimeout = readTimeoutMs
+            conn.requestMethod = method
+            if (body != null) {
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+            conn.setRequestProperty("X-App-Auth", token)
+            conn.setRequestProperty("User-Agent", USER_AGENT)
+
+            if (body != null) {
+                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            }
+
+            val code = conn.responseCode
+            val text = try {
+                (if (code in 200..299) conn.inputStream else conn.errorStream)
+                    ?.bufferedReader()?.readText()
+            } catch (_: Exception) {
+                null
+            }
+            conn.disconnect()
+            code to text
+        } catch (e: Exception) {
+            Log.w(TAG, "$method failed for '$path': ${e.message}")
+            null
+        }
+    }
+
+    /**
      * Checks whether the bridge server is reachable and the token is valid.
      * Returns true if the server responded with a valid health JSON.
      */

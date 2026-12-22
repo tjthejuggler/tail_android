@@ -11,6 +11,8 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -34,8 +36,9 @@ import com.example.tail.data.TimedDataRepository
 import com.example.tail.data.backup.AutoBackupManager
 import com.example.tail.data.backup.BackupManager
 import com.example.tail.data.backup.GoogleDriveManager
-import com.example.tail.data.debug.DebugNoteRepository
 import com.example.tail.data.debug.DebugPreferences
+import com.example.tail.data.debug.DevRepository
+import com.example.tail.data.debug.DevRoute
 import com.example.tail.data.parseDate
 import com.example.tail.ui.advice.AdviceViewModel
 import com.example.tail.ui.advice.AdviceViewModelFactory
@@ -232,7 +235,7 @@ class MainActivity : ComponentActivity() {
         com.example.tail.notify.PhoneUsageWorker.schedule(applicationContext)
 
         val debugPrefs = DebugPreferences(applicationContext)
-        val debugNoteRepo = DebugNoteRepository(applicationContext, debugPrefs)
+        val devRepo = DevRepository.get(applicationContext)
 
         val adviceRepo = AdviceRepository(applicationContext)
 
@@ -276,7 +279,7 @@ class MainActivity : ComponentActivity() {
                     timedDataRepo = timedDataRepo,
                     adviceRepo = adviceRepo,
                     debugPrefs = debugPrefs,
-                    debugNoteRepo = debugNoteRepo,
+                    devRepo = devRepo,
                     backupManager = backupManager,
                     autoBackupManager = autoBackupManager,
                     gdriveManager = gdriveManager
@@ -387,7 +390,7 @@ private fun TailApp(
     timedDataRepo: TimedDataRepository,
     adviceRepo: AdviceRepository,
     debugPrefs: DebugPreferences,
-    debugNoteRepo: DebugNoteRepository,
+    devRepo: DevRepository,
     backupManager: BackupManager,
     autoBackupManager: AutoBackupManager,
     gdriveManager: GoogleDriveManager
@@ -419,6 +422,10 @@ private fun TailApp(
     // Track current route for the debug bubble
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
+    // ...and published for the side key, which opens the dev popup for Tail's
+    // own screen when the bubble is not the way in.
+    SideEffect { DevRoute.current = currentRoute }
+    DisposableEffect(Unit) { onDispose { DevRoute.current = null } }
 
     // Deep links from system overlays (e.g. the floating bubble's chess menu):
     // navigate straight to the requested route. Handles both the launch intent
@@ -660,7 +667,7 @@ private fun TailApp(
         DebugBubbleOverlay(
             currentRoute = currentRoute,
             debugPrefs = debugPrefs,
-            debugNoteRepo = debugNoteRepo
+            devRepo = devRepo
         )
 
         // TailCue experiment reminder flash — above everything, incl. the bubble

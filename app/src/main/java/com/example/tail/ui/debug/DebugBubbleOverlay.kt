@@ -18,9 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,15 +27,16 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.tail.data.debug.DebugNoteRepository
 import com.example.tail.data.debug.DebugPreferences
-import com.example.tail.data.debug.ScreenContextMapper
-import kotlinx.coroutines.launch
+import com.example.tail.data.debug.DevItemStatus
+import com.example.tail.data.debug.DevRepository
+import com.example.tail.ui.dev.DevSideKey
 import kotlin.math.roundToInt
 
 // Semantic colors for the debug bubble indicators
@@ -46,36 +45,30 @@ private val BubbleOrange = Color(0xFFFF9800)
 private val BubbleGreen = Color(0xFF4CAF50)
 
 /**
- * A draggable floating bubble overlay for the debug mode.
+ * A draggable floating bubble for Tail's own dev popup.
  *
- * - Draggable around the screen
- * - Shows a bright pulsing badge with the count of notes on the current screen
- * - Tapping opens [DebugNoteDialog] with Save/Queue/Submit flow
+ * - Draggable around the screen, and remembers nothing: it starts where it
+ *   always did
+ * - Orange, pulsing, with a count while something is waiting for the
+ *   laptop; a green dot when notes are merely saved; cyan when all is clear
+ * - Tapping opens the dev popup (`DevPopupActivity`) on the screen showing
  * - Only visible when debug mode is enabled in settings
  */
 @Composable
 fun DebugBubbleOverlay(
     currentRoute: String?,
     debugPrefs: DebugPreferences,
-    debugNoteRepo: DebugNoteRepository
+    devRepo: DevRepository
 ) {
     val prefsSnapshot by debugPrefs.snapshot.collectAsState()
     if (!prefsSnapshot.debugModeEnabled) return
 
-    val screenContext = remember(currentRoute) {
-        ScreenContextMapper.resolve(currentRoute)
-    }
-
-    val queue by debugNoteRepo.queue.collectAsState()
-    val savedNotes by debugNoteRepo.savedNotes.collectAsState()
-
-    val queuedCount = queue.count { it.screenRoute == currentRoute }
-    val savedCount = savedNotes.count { it.screenRoute == currentRoute }
-    val hasQueued = queuedCount > 0
-    val hasSaved = savedCount > 0
-    val totalQueueSize = queue.size
-
-    var showNoteDialog by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val items by devRepo.items.collectAsState()
+    val mine = items.filter { it.project == "tail" }
+    val waiting = mine.count { it.status == DevItemStatus.PENDING || it.status == DevItemStatus.REFUSED }
+    val saved = mine.count { it.status == DevItemStatus.DRAFT && !it.isBlank }
+    val onThisScreen = mine.any { it.screenRoute == currentRoute && currentRoute != null }
 
     // Drag state
     val density = LocalDensity.current
@@ -88,9 +81,7 @@ fun DebugBubbleOverlay(
     var offsetX by remember { mutableFloatStateOf(16f) }
     var offsetY by remember { mutableFloatStateOf(screenHeightPx * 0.4f) }
 
-    val scope = rememberCoroutineScope()
-
-    // Pulsing animation for the badge when notes exist
+    // Pulsing animation while something needs the laptop
     val infiniteTransition = rememberInfiniteTransition(label = "badgePulse")
     val pulseAlpha by infiniteTransition.animateFloat(
         initialValue = 0.7f,
@@ -114,9 +105,8 @@ fun DebugBubbleOverlay(
                 .clip(CircleShape)
                 .background(
                     when {
-                        hasQueued -> BubbleOrange.copy(alpha = pulseAlpha)
-                        hasSaved -> BubbleGreen.copy(alpha = pulseAlpha)
-                        totalQueueSize > 0 -> BubbleOrange.copy(alpha = 0.6f)
+                        waiting > 0 -> BubbleOrange.copy(alpha = pulseAlpha)
+                        saved > 0 -> BubbleGreen.copy(alpha = pulseAlpha)
                         else -> BubbleCyan.copy(alpha = 0.85f)
                     }
                 )
@@ -129,7 +119,7 @@ fun DebugBubbleOverlay(
                             .coerceIn(0f, screenHeightPx - bubbleSizePx)
                     }
                 }
-                .clickable { showNoteDialog = true },
+                .clickable { DevSideKey.openForTail(context, currentRoute) },
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -138,8 +128,8 @@ fun DebugBubbleOverlay(
                 modifier = Modifier.align(Alignment.Center)
             )
 
-            // Yellow badge = queued notes count on current screen
-            if (hasQueued) {
+            // Badge = notes waiting for the laptop (for Tail as a whole)
+            if (waiting > 0) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -151,84 +141,26 @@ fun DebugBubbleOverlay(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = queuedCount.toString(),
+                        text = waiting.toString(),
                         color = Color.Black,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
-            }
-
-            // Green dot = saved notes exist for this screen
-            if (hasSaved && !hasQueued) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .offset(x = 2.dp, y = (-6).dp)
-                        .size(14.dp)
-                        .shadow(3.dp, CircleShape)
-                        .clip(CircleShape)
-                        .background(BubbleGreen)
-                )
-            }
-
-            // Small yellow dot for global queue items on other screens
-            if (totalQueueSize > 0 && !hasQueued && !hasSaved) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .offset(x = 2.dp, y = (-4).dp)
-                        .size(10.dp)
-                        .shadow(3.dp, CircleShape)
-                        .clip(CircleShape)
-                        .background(Color.Yellow)
-                )
+            } else if (saved > 0) {
+                // Green dot = notes saved on this screen
+                if (onThisScreen) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = 2.dp, y = (-6).dp)
+                            .size(14.dp)
+                            .shadow(3.dp, CircleShape)
+                            .clip(CircleShape)
+                            .background(BubbleGreen)
+                    )
+                }
             }
         }
-    }
-
-    // Note dialog
-    if (showNoteDialog) {
-        DebugNoteDialog(
-            screenContext = screenContext,
-            currentRoute = currentRoute ?: "unknown",
-            queuedNotes = queue,
-            savedNotes = savedNotes,
-            noteCountOnScreen = queuedCount,
-            onDismiss = { showNoteDialog = false },
-            onSaveNote = { noteType, text ->
-                debugNoteRepo.saveNote(
-                    screenRoute = currentRoute ?: "unknown",
-                    screenContext = screenContext,
-                    noteType = noteType,
-                    noteText = text
-                )
-            },
-            onQueueNote = { noteType, text ->
-                debugNoteRepo.enqueueNote(
-                    screenRoute = currentRoute ?: "unknown",
-                    screenContext = screenContext,
-                    noteType = noteType,
-                    noteText = text
-                )
-            },
-            onSubmitQueue = {
-                scope.launch {
-                    debugNoteRepo.submitQueue()
-                }
-            },
-            onRemoveFromQueue = { noteId ->
-                debugNoteRepo.removeFromQueue(noteId)
-            },
-            onUpdateSavedNote = { noteId, noteType, text ->
-                debugNoteRepo.updateSavedNote(noteId, noteType, text)
-            },
-            onDeleteSavedNote = { noteId ->
-                debugNoteRepo.deleteSavedNote(noteId)
-            },
-            onQueueSavedNote = { noteId ->
-                debugNoteRepo.queueSavedNote(noteId)
-            }
-        )
     }
 }
