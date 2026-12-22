@@ -1,6 +1,7 @@
 package com.example.tail.ui.viewmodel
 
 import androidx.lifecycle.viewModelScope
+import com.example.tail.data.CountdownFinishSound
 import com.example.tail.ui.timer.COUNTDOWN_MAX_SECONDS
 import com.example.tail.ui.timer.withCountdownType
 import kotlinx.coroutines.launch
@@ -65,5 +66,18 @@ fun HabitViewModel.setHabitCountdownLength(habitName: String, seconds: Int) {
         val updated = s.habitCountdownSeconds + (habitName to seconds)
         settingsRepo.saveHabitCountdownSeconds(updated)
         _settings.value = s.copy(habitCountdownSeconds = updated)
+    }
+}
+
+/**
+ * Sets the sound that plays when a "Habit Timer" countdown reaches zero
+ * (Settings → Overlays & Tools → "Timer end sound");
+ * [com.example.tail.data.CountdownFinishSound.NONE] silences it.
+ */
+fun HabitViewModel.setHabitCountdownFinishSound(sound: CountdownFinishSound) {
+    viewModelScope.launch {
+        if (_settings.value.habitCountdownFinishSound == sound) return@launch
+        settingsRepo.saveHabitCountdownFinishSound(sound)
+        _settings.value = _settings.value.copy(habitCountdownFinishSound = sound)
     }
 }

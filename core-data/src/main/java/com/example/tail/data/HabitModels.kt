@@ -2156,8 +2156,32 @@ data class AppSettings(
      * or in the edit-mode section. With no entry a tap opens the length
      * dialog; afterwards a single tap starts the countdown with this length.
      */
-    val habitCountdownSeconds: Map<String, Int> = emptyMap()
+    val habitCountdownSeconds: Map<String, Int> = emptyMap(),
+
+    /**
+     * Sound played when a "Habit Timer" countdown reaches zero
+     * (Settings → Overlays & Tools → "Timer end sound"). [CountdownFinishSound.NONE]
+     * silences it. Default: Skibidi.
+     */
+    val habitCountdownFinishSound: CountdownFinishSound = CountdownFinishSound.SKIBIDI
 )
+
+/**
+ * Sound that plays when a "Habit Timer" countdown reaches zero. Persisted by
+ * name; an unknown name (e.g. removed in a later version) falls back to the
+ * default. Add a value here plus a raw resource of the same lower-cased name
+ * to offer another sound.
+ */
+enum class CountdownFinishSound(val label: String) {
+    SKIBIDI("Skibidi"),
+    NONE("None");
+
+    companion object {
+        /** Decodes a persisted enum name, falling back to SKIBIDI. */
+        fun fromName(raw: String?): CountdownFinishSound =
+            entries.firstOrNull { it.name == raw } ?: SKIBIDI
+    }
+}
 
 /** Fallback source for minutes-primary habits: no fallback on 0-minute days. */
 const val MINUTES_PRIMARY_FALLBACK_NONE = "none"

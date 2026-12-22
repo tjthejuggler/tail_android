@@ -53,6 +53,7 @@ import com.example.tail.ui.common.getHabitIconRes
 import com.example.tail.ui.timer.HabitCountdownRun
 import com.example.tail.ui.timer.countdownRecordedMinutes
 import com.example.tail.ui.timer.CountdownAlarm
+import com.example.tail.ui.timer.CountdownFinishSound
 import com.example.tail.ui.timer.formatCountdownRemaining
 import com.example.tail.ui.timer.notifyCountdownCompleted
 import com.example.tail.widget.bubble.BubbleStateStore
@@ -160,6 +161,9 @@ class FloatingBubbleService : Service() {
 
         /** AlarmManager wake-up at a countdown's wall-clock end (see ui/timer/CountdownAlarm). */
         const val ACTION_HABIT_COUNTDOWN_FINISH = "com.example.tail.widget.HABIT_COUNTDOWN_FINISH"
+
+        /** A countdown that ended longer ago than this when revived completes silently (no end sound). */
+        private const val LATE_COMPLETION_SILENT_AFTER_MS = 60_000L
 
         /**
          * Action sent by [WidgetTriggerService] when the trigger app left the
@@ -755,8 +759,12 @@ class FloatingBubbleService : Service() {
                 startTimerForHabit(timerHabit)
             }
         }
-        // The countdown ended while the process was gone: complete it now (same write).
-        if (revived != null && revived.isFinished(System.currentTimeMillis())) finishCountdown()
+        // The countdown ended while the process was gone: complete it now (same write). Only an
+        // end missed by under a minute (a plain kill + revive) still sounds — not one hours old.
+        if (revived != null && revived.isFinished(System.currentTimeMillis())) {
+            val missedBy = System.currentTimeMillis() - revived.endAtMillis
+            finishCountdown(onTime = missedBy <= LATE_COMPLETION_SILENT_AFTER_MS)
+        }
         HabitTimerBubbleKeeper.ensureRunning(this)
     }
 
@@ -3264,9 +3272,11 @@ class FloatingBubbleService : Service() {
     /**
      * Countdown reached zero: records the FULL length (rounded to whole minutes like every
      * stopwatch stop) through the same verified write as every bubble stop ([writeMinutesToHabit]
-     * → writeTimerSession), posts the completion notification and lets the bubble linger out its flash.
+     * → writeTimerSession), posts the completion notification, plays the end sound and lets the
+     * bubble linger out its flash. [onTime] false = completed on a revive well after the end,
+     * when a sudden alarm would be out of place: no sound then.
      */
-    private fun finishCountdown() {
+    private fun finishCountdown(onTime: Boolean = true) {
         val run = countdown ?: return
         clearCountdown()
         HabitTimerBubbleKeeper.forget(this) // the clock is about to stop — nothing revives this bubble
@@ -3274,8 +3284,21 @@ class FloatingBubbleService : Service() {
         hideTimerChip()
         setBubbleRunningVisuals(running = false)
         notifyCountdownCompleted(applicationContext, run)
+        if (onTime) playCountdownFinishSound()
         writeMinutesToHabit(run.habit, countdownRecordedMinutes(run.lengthSeconds), 1) {
             handler.post { scheduleLingerStop() }
+        }
+    }
+
+    /** Plays the configured "Timer end sound" (Settings → Overlays & Tools); NONE is silent. */
+    private fun playCountdownFinishSound() {
+        serviceScope.launch {
+            val sound = try {
+                settingsRepo.settingsFlow.first().habitCountdownFinishSound
+            } catch (e: Exception) {
+                return@launch
+            }
+            CountdownFinishSound.play(applicationContext, sound)
         }
     }
 

@@ -1,6 +1,13 @@
 # Tail — Habit Tracker Android App
 
-**Last updated:** 2026-12-21T23:30Z
+**Last updated:** 2026-12-22T18:05Z
+
+## 2026-12-22T18:05Z — The Habit Timer now plays a sound when its countdown reaches 0 (menu: "Skibidi" / "None")
+- **Loudness (same day, "way too quiet").** The source clip peaked at -8.6 dB with a -22 dB mean. Re-encoded in place with light 4:1 compression + makeup and normalized to a -0.3 dB peak / -8.5 dB mean (~4.8× louder; 192 kbps, 41 KB) — MediaPlayer cannot apply gain above 1.0, so the fix lives in the file, not the code.
+- **Sound.** `HibidiAlert.mp3` → [`res/raw/skibidi_alert.mp3`](app/src/main/res/raw/skibidi_alert.mp3), played by [`ui/timer/CountdownFinishSound.kt`](app/src/main/java/com/example/tail/ui/timer/CountdownFinishSound.kt) (MediaPlayer, ALARM stream — follows the alarm volume; silent at alarm volume 0) from `FloatingBubbleService.finishCountdown`, alongside the existing "timer done" notification.
+- **Setting.** Settings → Overlays & Tools → **⏲ Timer end sound** ([`HabitTimerSettingsSection.kt`](app/src/main/java/com/example/tail/ui/settings/HabitTimerSettingsSection.kt)): a dropdown over the new `CountdownFinishSound` enum — **Skibidi** (default) and **None** (off); picking a sound previews it. Persisted as `habitCountdownFinishSound` (`habit_countdown_finish_sound`, enum name; unknown → Skibidi). More sounds = one enum value + one raw resource.
+- **Edge.** A countdown that ended while the process was gone still completes on revive, but only sounds if the end was missed by under a minute — no alarm for an end hours old.
+- **Verified.** `compileDebugKotlin` clean, 3 + 17 unit tests green, `installDebug` on the phone. Not in backup/restore (the setting is not in `BackupModels`). Playback itself not driven end-to-end on the device.
 
 ## 2026-12-21T23:30Z — Garmin, movies and PC-widget sessions no longer need the laptop on: every phone read path is remote-first, and the laptop replicates its PC-local data to the server
 - **The problem.** Garmin data reached the phone only while the laptop was on — and so did movies and PC bubble-widget sessions — although the VPS runs the whole stack 24/7. Anything not fetched before the lid closed waited until the laptop came back.

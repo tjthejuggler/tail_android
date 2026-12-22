@@ -482,13 +482,15 @@ fun SettingsScreen(
             item {
                 SettingsCategory(
                     title = "Overlays & Tools",
-                    summary = "Stats overlay · floating bubble · debug mode",
+                    summary = "Stats overlay · floating bubble · timer end sound · debug mode",
                     icon = Icons.Filled.Layers,
                     accent = BorderYellow
                 ) {
                     StatsOverlaySettingsSection(viewModel = viewModel, settings = settings)
                     SettingsSubSectionDivider()
                     FloatingBubbleSettingsSection(context = context)
+                    SettingsSubSectionDivider()
+                    HabitTimerSettingsSection(viewModel = viewModel, settings = settings)
                     SettingsSubSectionDivider()
                     TierBarWidgetSettingsSection(
                         context = context,
