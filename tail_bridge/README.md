@@ -293,6 +293,15 @@ All endpoints require the `X-App-Auth` header (except `/health`).
 | GET | `/api/v1/peer/acks?after=0&wait=50` | Bridge → bridge: event ids acked on this bridge since `after` (long-poll) |
 | GET | `/api/v1/chess_analysis/status` | Tail-owned Stockfish analysis status |
 | POST | `/api/v1/chess_analysis/analyze` | Analyse a PGN → per-side blunder/ACPL stats |
+| POST | `/api/v1/dev/opencode` | Phone dev popup → one unattended OpenCode job. Body `{project?, app_package?, app_version?, request_id?, notes: [...]}` → `202` with the job view; a repeated `request_id` answers with the first job; `400` unknown project / no note text; `503` where OpenCode is not installed (the VPS) or the checkout is missing |
+| GET | `/api/v1/dev/jobs/latest?project=tail` | Newest job's state (404 when there is none) |
+| GET | `/api/v1/dev/jobs?project=tail&limit=50` | A project's jobs as a JSON array, newest first; replies are brief (280 chars) here, whole on the job page |
+| GET | `/api/v1/dev/jobs/{job_id}` | One job whole: `queued` (with `position`), `running` (with `progress`), `done` / `failed` / `cancelled` (with `reply` / `error`), plus its `notes[]` and the exact `prompt` |
+| POST | `/api/v1/dev/jobs/{job_id}/followup` | `{text, request_id, app_package?, app_version?}` → `202`. To a queued job: merged as a note before it starts. To a running or finished job: a **new job** with `parent_id` that continues the session |
+| POST | `/api/v1/dev/jobs/{job_id}/cancel` | Asks the running agent to stop; work already written stays as it left it |
+| GET | `/api/v1/dev/projects` | `{bridge_reason?, projects[{name, directory, packages, application_ids, available, reason, active}], candidates[{name, directory, application_ids, git}]}` — the registry, and the Gradle projects nothing is linked to yet |
+| POST | `/api/v1/dev/projects/link` | `{package, project}` or `{package, directory}` → links a phone app to a registered project, or registers a candidate and links it |
+| DELETE | `/api/v1/dev/projects/link/{package}` | Forgets which project an app builds from |
 
 ### Example Response (`/api/v1/movies/latest`)
 
@@ -336,6 +345,78 @@ Env knobs: `STOCKFISH_PATH`, `CHESS_ANALYSIS_DB`, `CHESS_ANALYSIS_THREADS`
 (default `min(4, cpus)` — modest, the PC may run other engines),
 `CHESS_ANALYSIS_HASH_MB` (default 128), `CHESS_COACH_INGEST_URL`
 (set empty to disable the handoff).
+
+## Dev Popup → OpenCode Jobs (`dev_jobs.py`)
+
+*Updated 2026-12-22T12:35Z — projects, follow-ups, the Build agent, deny
+rules, snapshots. See the phone-side entry at the top of the repo README.*
+
+The phone's dev popup (bugs / features typed on the phone, each with the
+screen it was typed on) used to write `debug_tail.json` into a Syncthing
+folder, where a PC watcher (`autoshare_roocode`) waited for a VS Code window
+and pasted the notes into Roo Code through the command palette — which
+needed the screen unlocked, VS Code running and nobody at the keyboard.
+Since 2026-12-22 the phone POSTs to the **laptop** bridge and the bridge
+hands them to OpenCode headlessly — for Tail and for any of the developer's
+other apps:
+
+    phone ──POST /api/v1/dev/opencode────────▶ JobStore ──▶ snapshot ──▶ opencode run --standalone --agent build --model zai-coding-plan/glm-5.4-low --auto --format json
+    phone ◀──GET  /api/v1/dev/jobs/{id}─────── queued | running | done | failed | cancelled
+    phone ──POST /api/v1/dev/jobs/{id}/followup ▶ a note on a queued job, or a new job continuing the session
+
+- **One job = one OpenCode session**, run in the project checkout, one at a
+  time (two agents in one checkout — or two Gradle installs onto one phone —
+  would collide). Each run is `--standalone`: a private server for that one
+  run, so a bridge started from inside an OpenCode session cannot confuse it.
+- **Projects** (`dev_projects.py`). Which laptop project builds which phone
+  app lives in `~/.config/tail_bridge/dev_projects.json`
+  (`{"name": {"dir": "…", "done": "…", "packages": ["com.example.x"]}}`;
+  hand edits are picked up live, a damaged file is moved to `.json.damaged`).
+  Unregistered Gradle projects (searched two levels deep under
+  `~/AndroidStudioProjects` and `~/Projects`, `applicationId` read as a hint)
+  are offered as candidates for an app with no project yet, and linked from
+  the phone. A project's "definition of done" travels in the prompt;
+  the default is Android-generic with `./gradlew installDebug` last, and the
+  prompt names the app and build on the phone (`Context: App on the phone: …`).
+- **The agent is `build` on `zai-coding-plan/glm-5.4-low`** (`DEV_AGENT`,
+  `DEV_MODEL`) — the interactive agents are untouched, because the rules
+  ride in the job's own `OPENCODE_CONFIG_CONTENT` (top level and under
+  `agents.build.permissions`). **Deny rules, probe-verified under `--auto`**:
+  the `question` tool (a job can never stall on a prompt nobody sees); `git
+  push`; `git stash`, `git clean`, `git reset --hard`, `git checkout -- …`
+  and `git restore` (nothing that destroys uncommitted work); `sudo`;
+  recursive `rm -r`-style deletes (a single-file `rm` stays allowed); `.env`
+  reads and writes (`.env.example` allowed). Known false positive:
+  `cp .env.example .env` is refused, since shell rules match every
+  sub-command.
+- **A snapshot before every job** (`dev_snapshot.py`): the whole working
+  tree, uncommitted work included, is committed with a throwaway index
+  (`GIT_INDEX_FILE`) to `refs/tail-bridge/dev-jobs/<job id>` — neither files
+  nor index are touched. Newest `DEV_SNAPSHOT_KEEP` (30) are kept. A job
+  that cannot be snapshotted does not run.
+- **Exactly once.** Every submit and follow-up carries the phone's
+  `request_id`; a retry is answered with the job already filed, and a note
+  the job already holds is not added twice.
+- **State**: `~/.config/tail_bridge/dev_jobs.json` (tmp + rename). A job
+  left `running` by a bridge restart is marked `failed` on the next start.
+- **Timeout**: `DEV_JOB_TIMEOUT_SEC` (default 45 min) → the session is
+  stopped and the job reports `timed out …; continue it in the TUI`.
+- **Laptop only.** The worker starts only where the OpenCode binary exists;
+  elsewhere (the VPS) `POST /api/v1/dev/opencode` answers `503`. The phone
+  targets the laptop bridge alone for this, like assist actions.
+- **Reply vs error**: `reply` is the agent's closing message (the text after
+  its last tool call); `error` is set only when the job did not end cleanly,
+  so the phone never has to infer failure from the reply. Lists carry the
+  first 280 characters; the job page has it whole.
+- **When a job finishes** (`dev_job_notify.py`): `notify-send` on the
+  laptop, and a `dev_job_done` line in the dashboard's history next to the
+  one that said it was queued. `DEV_JOB_NOTIFY=0` disables both.
+- Code: `dev_job_prompt.py` (project registry + prompt), `dev_projects.py`
+  (registry, discovery, links), `dev_job_runner.py` (spawns `opencode run`,
+  folds its NDJSON events), `dev_snapshot.py`, `dev_store.py` + `dev_jobs.py`
+  (store, worker, validation), `dev_job_notify.py`; nine thin routes in
+  `bridge_server.py`. Tests:
+  `venv/bin/python3 -m unittest discover -p "test_dev*.py"`.
 
 ## Adding a New Source (Future Feature)
 
@@ -419,6 +500,15 @@ enable the bridge toggle in Settings and it connects automatically.
 | `GARMIN_CACHE_FILE` | `../garmin_proxy/garmin_cache.json` | Garmin metrics cache path |
 | `STOCKFISH_PATH` | `/usr/games/stockfish` | Stockfish binary for chess analysis |
 | `CHESS_ANALYSIS_NOTIFY` | `1` | Desktop notification (notify-send) after each live Stockfish analysis; `0` disables |
+| `OPENCODE_BIN` | `~/.opencode/bin/opencode` | OpenCode binary for dev jobs; where it is not executable, `/api/v1/dev/*` answers `503` |
+| `DEV_AGENT` | `build` | OpenCode agent for dev jobs (its permission rules are overridden per job, in the job's own config) |
+| `DEV_MODEL` | `zai-coding-plan/glm-5.4-low` | Model for dev jobs |
+| `DEV_JOB_TIMEOUT_SEC` | `2700` | Stop a dev job after this long (45 min) |
+| `DEV_PROJECTS_JSON` | `~/.config/tail_bridge/dev_projects.json` | The project registry: `{"name": {"dir": "…", "done": "…", "packages": ["…"]}}`; falls back to the built-in `tail` entry |
+| `DEV_PROJECT_ROOTS` | `~/AndroidStudioProjects:~/Projects` | Where unregistered Gradle projects are looked for (two levels deep) as candidates for a new app |
+| `DEV_SNAPSHOT_KEEP` | `30` | Pre-job snapshots (`refs/tail-bridge/dev-jobs/<job id>`) kept |
+| `DEV_JOB_NOTIFY` | `1` | `notify-send` + a dashboard history line when a job finishes; `0` disables |
+| `DEV_JOBS_DIR` | `~/.config/tail_bridge` | Directory holding `dev_jobs.json` |
 
 ## 2026-09-26 — Garmin sync outage: root cause & fix
 

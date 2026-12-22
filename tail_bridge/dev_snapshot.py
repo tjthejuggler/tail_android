@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""A private git snapshot of the working tree before each unattended job.
+
+An unattended agent works straight in the user's checkout, on top of whatever
+is uncommitted there. Permission rules stop the obvious accidents, but they
+are patterns, not a sandbox — so before the agent starts, everything that is
+not ignored is captured as one commit on a private ref::
+
+    refs/tail-bridge/dev-jobs/<job id>  →  commit (parent = HEAD) holding the working tree
+
+It is taken with a throwaway index file (``GIT_INDEX_FILE``), so the user's
+index, stash list, branches and working tree are not touched; the only trace
+in the repository is the ref and its (content-addressed, hence shared) objects.
+Untracked files are included — ``git stash create`` would miss them, and new
+files are most of a work in progress. Ignored files (build output, ``.env``)
+are not.
+
+After a bad job, from the project's directory::
+
+    git diff <sha>                  # what the job changed
+    git checkout <sha> -- .         # every file back to how it was (this stages them)
+
+Only the newest jobs keep their snapshot (``DEV_SNAPSHOT_KEEP``, default 30);
+older refs are deleted when the job store prunes, and git's own gc reclaims
+what they alone referenced.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Iterable, Optional
+
+NAMESPACE = "refs/tail-bridge/dev-jobs"
+GIT_TIMEOUT_SEC = 120
+IDENTITY = ("Tail Bridge", "tail-bridge@localhost")   # never depends on git config
+
+
+class SnapshotError(RuntimeError):
+    """The tree could not be captured — the job must not start without it."""
+
+
+def ref_for(job_id: str) -> str:
+    return f"{NAMESPACE}/{job_id}"
+
+
+def take(repo: Path, job_id: str) -> dict:
+    """Capture [repo]'s working tree on the job's private ref.
+
+    Returns ``{"ref": …, "sha": …}``; raises [SnapshotError] with git's
+    complaint. Never raises for a missing git or a non-repository: the message
+    says so and the caller fails the job before any agent runs.
+    """
+    repo = Path(repo).resolve()
+    if not repo.is_dir():
+        raise SnapshotError(f"{repo} does not exist")
+    tmp = tempfile.mkdtemp(prefix="tail-dev-snapshot-")
+    try:
+        env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tmp, "index"),
+                   GIT_AUTHOR_NAME=IDENTITY[0], GIT_AUTHOR_EMAIL=IDENTITY[1],
+                   GIT_COMMITTER_NAME=IDENTITY[0], GIT_COMMITTER_EMAIL=IDENTITY[1])
+        head = _git(repo, env, "rev-parse", "--verify", "--quiet", "HEAD", check=False)
+        if head is not None:                       # None: a repo without commits
+            _git(repo, env, "read-tree", "HEAD")   # so deletions are captured too
+        _git(repo, env, "add", "--all", "--", ".")
+        tree = _git(repo, env, "write-tree") or ""
+        parents: list = ["-p", head] if head is not None else []
+        sha = _git(repo, env, "commit-tree", tree, "-m",
+                   f"Tail Bridge: working tree before dev job {job_id}", *parents) or ""
+        _git(repo, None, "update-ref", ref_for(job_id), sha)
+        return {"ref": ref_for(job_id), "sha": sha}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def forget(repo: Path, job_id: str) -> bool:
+    """Delete the job's snapshot ref; False when there was none."""
+    ref = ref_for(job_id)
+    if _git(repo, None, "rev-parse", "--verify", "--quiet", ref, check=False) is None:
+        return False
+    _git(repo, None, "update-ref", "-d", ref)
+    return True
+
+
+def existing(repo: Path) -> Iterable[str]:
+    """Job ids that have a snapshot ref in [repo]."""
+    out = _git(repo, None, "for-each-ref", "--format=%(refname)", NAMESPACE, check=False)
+    prefix = NAMESPACE + "/"
+    return [line[len(prefix):] for line in (out or "").splitlines() if line.startswith(prefix)]
+
+
+def _git(repo: Path, env: Optional[dict], *args: str, check: bool = True) -> Optional[str]:
+    cmd = ["git", "-C", str(repo), *args]
+    try:
+        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              env=env, timeout=GIT_TIMEOUT_SEC)
+    except FileNotFoundError:
+        raise SnapshotError("git is not installed on this machine") from None
+    except subprocess.TimeoutExpired:
+        raise SnapshotError(f"git {' '.join(args[:2])} did not finish in {GIT_TIMEOUT_SEC}s") from None
+    if proc.returncode != 0:
+        if not check:
+            return None
+        detail = " ".join((proc.stderr or proc.stdout).split())[-300:] or f"exit code {proc.returncode}"
+        raise SnapshotError(f"git {' '.join(args[:2])} failed: {detail}")
+    return proc.stdout.strip() or None

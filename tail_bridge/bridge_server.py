@@ -71,6 +71,9 @@ from sources import movies as _movies_module
 
 import dashboard  # read-only PC status UI (routes + activity + history log)
 import peer_sync  # laptop → server replication + ack relay (see peer_sync.py)
+import dev_jobs   # phone dev bubble → OpenCode jobs (see dev_jobs.py)
+import dev_projects  # which Android app leads to which project (dev_projects.py)
+import dev_store    # the dev jobs' persisted list (dev_store.py)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] bridge: %(message)s")
 logger = logging.getLogger(__name__)
@@ -96,9 +99,12 @@ async def _lifespan(_app: FastAPI):
     )
     if _replicator is not None:
         _replicator.start()
+    if dev_jobs.JOBS.unavailable_reason() is None:   # only where OpenCode is installed
+        dev_jobs.JOBS.start()
     try:
         yield
     finally:
+        dev_jobs.JOBS.shutdown()
         if _replicator is not None:
             _replicator.stop()
 
@@ -1060,6 +1066,154 @@ async def assist_submit_action(payload: Dict[str, Any], api_key: str = Security(
         raise HTTPException(status_code=500, detail="queue append failed")
     dashboard.note("phone", "assist_action", f"Queued PC action: {text[:60]}")
     return {"ok": True, "queued": True, "image": image_rel}
+
+
+# ── Dev bubble → OpenCode (phone → PC coding-agent jobs) ──────────────────────
+
+@app.post("/api/v1/dev/opencode", status_code=202, tags=["dev"])
+async def dev_submit_opencode(payload: Dict[str, Any], api_key: str = Security(verify_key)):
+    """Phone files a dev-bubble note as one unattended OpenCode job.
+
+    Replaces the Syncthing → `debug_tail.json` → Roo Code path. The job runs
+    on this host, in the project checkout, on the `build` agent; the 202 comes
+    back at once and the phone follows `/api/v1/dev/jobs/{id}`.
+
+    Body: {"project": "tail", "app_version": "2026.12.22",
+           "app_package": "com.example.tail", "request_id": "<the phone item's id>",
+           "notes": [{noteType, noteText, sourceFile, sourceFunctions,
+                      screenLabel, screenRoute, timestamp, id}, …]}
+    Each note keeps the fields the app has always written. `app_package`
+    names the app on the phone, which for a project that builds several
+    tells the agent which one to install. `request_id` makes a retry after
+    a lost answer return the job already filed instead of filing another. 400 when the
+    project is unknown or no note has text; 503 where OpenCode is not
+    installed (the VPS bridge) or the checkout is missing.
+    """
+    try:
+        job = dev_jobs.JOBS.submit(
+            str(payload.get("project") or "tail"), payload.get("notes"),
+            {"app_version": payload.get("app_version") or payload.get("appVersion"),
+             "app_package": payload.get("app_package") or payload.get("appPackage"),
+             "request_id": payload.get("request_id") or payload.get("requestId")})
+    except dev_jobs.Rejected as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except dev_jobs.Unavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    dashboard.note("phone", "dev_job", f"Queued OpenCode job: {job['title'][:60]}",
+                   {"job": job["id"]})
+    return job
+
+
+@app.get("/api/v1/dev/jobs/latest", tags=["dev"])
+async def dev_latest_job(project: str = "", api_key: str = Security(verify_key)):
+    """The most recent job, optionally for one project (404 when there is none)."""
+    job = dev_jobs.JOBS.latest(project)
+    if job is None:
+        raise HTTPException(status_code=404, detail="no jobs yet")
+    return job
+
+
+@app.get("/api/v1/dev/jobs", tags=["dev"])
+async def dev_list_jobs(project: str = "", limit: int = 50,
+                        api_key: str = Security(verify_key)):
+    """The job history, newest first — brief replies, since the phone polls
+    this while something is running. `/jobs/{id}` has each one whole."""
+    return dev_jobs.JOBS.list(project, max(1, min(limit, dev_store.HISTORY_MAX)))
+
+
+@app.get("/api/v1/dev/jobs/{job_id}", tags=["dev"])
+async def dev_job_status(job_id: str, api_key: str = Security(verify_key)):
+    """One job on its own: state (queued → position, running → progress,
+    finished → the full reply or the error), the notes it was filed with,
+    the exact prompt the agent received, and the follow-ups filed on it."""
+    job = dev_jobs.JOBS.detail(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="unknown job")
+    return job
+
+
+@app.post("/api/v1/dev/jobs/{job_id}/followup", status_code=202, tags=["dev"])
+async def dev_job_followup(job_id: str, payload: Dict[str, Any],
+                           api_key: str = Security(verify_key)):
+    """A message about a job. While it is still queued this becomes one more
+    note for the same run; afterwards it is a new job that continues the
+    job's session — so it waits for a running job to finish its current turn.
+
+    Body: {"text": "…", "app_version": "2026.12.22", "app_package": "com.example.tail",
+           "request_id": "<the phone item's id>"} — a retried request_id is
+    answered with the job it already made, and no queued job gets a note twice.
+    """
+    if dev_jobs.JOBS.status(job_id) is None:
+        raise HTTPException(status_code=404, detail="unknown job")
+    try:
+        job = dev_jobs.JOBS.followup(
+            job_id, payload.get("text"),
+            {"app_version": payload.get("app_version") or payload.get("appVersion"),
+             "app_package": payload.get("app_package") or payload.get("appPackage"),
+             "request_id": payload.get("request_id") or payload.get("requestId")})
+    except dev_jobs.Rejected as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except dev_jobs.Unavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    dashboard.note("phone", "dev_job",
+                   f"Follow-up on OpenCode job {job_id}: {job['title'][:60]}",
+                   {"job": job["id"], "parent": job_id})
+    return job
+
+
+@app.post("/api/v1/dev/jobs/{job_id}/cancel", tags=["dev"])
+async def dev_job_cancel(job_id: str, api_key: str = Security(verify_key)):
+    """Stop a queued or running job. A running one is stopped and reported
+    `cancelled` a moment later; a finished one is left alone (400)."""
+    if dev_jobs.JOBS.status(job_id) is None:
+        raise HTTPException(status_code=404, detail="unknown job")
+    try:
+        return dev_jobs.JOBS.cancel(job_id)
+    except dev_jobs.Rejected as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/v1/dev/projects", tags=["dev"])
+async def dev_projects_view(api_key: str = Security(verify_key)):
+    """The projects this bridge runs jobs for — each with the Android apps
+    that lead to it, and what is running or waiting on it — plus the Gradle
+    projects found on this machine that have no registry entry yet. The
+    phone's dev popup shows the latter when a new app is long-pressed."""
+    return dev_jobs.JOBS.projects_view()
+
+
+@app.post("/api/v1/dev/projects/link", tags=["dev"])
+async def dev_projects_link(payload: Dict[str, Any], api_key: str = Security(verify_key)):
+    """Make an Android app lead to a project.
+
+    Body: {"package": "com.example.pack", "project": "pack"}
+    or    {"package": "com.example.pack", "directory": "/home/me/Projects/pack"}
+    A directory is accepted only if it is one of the discovered candidates;
+    it is registered under its folder name with the default definition of
+    done, which can then be edited in dev_projects.json. Returns the whole
+    registry view, so one call is enough for the phone.
+    """
+    try:
+        project = dev_jobs.REGISTRY.link(
+            str(payload.get("package") or ""), payload.get("project"), payload.get("directory"))
+    except dev_projects.LinkError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    dashboard.note("phone", "dev_project",
+                   f"Linked an Android app to project {project.name}: "
+                   f"{', '.join(project.packages)}", {"project": project.name})
+    return dev_jobs.JOBS.projects_view()
+
+
+@app.delete("/api/v1/dev/projects/link/{package}", tags=["dev"])
+async def dev_projects_unlink(package: str, api_key: str = Security(verify_key)):
+    """The app opens Quick Capture again. 404 when it was not linked."""
+    try:
+        if not dev_jobs.REGISTRY.unlink(package):
+            raise HTTPException(status_code=404, detail="that app is not linked")
+    except dev_projects.LinkError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    dashboard.note("phone", "dev_project", f"Unlinked an Android app: {package}")
+    return dev_jobs.JOBS.projects_view()
 
 
 @app.post("/api/v1/pc_widget/event", tags=["pc_widget"])

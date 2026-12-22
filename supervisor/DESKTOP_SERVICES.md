@@ -725,3 +725,70 @@ chess-coach isn't running the push is silently skipped — no coupling.
 cd tail_bridge && venv/bin/pip install -r requirements.txt  # python-chess
 sudo apt install stockfish   # /usr/games/stockfish
 ```
+
+---
+
+## 13. Dev Popup → OpenCode Jobs (phone → bridge → `opencode run`)
+
+**Added 2026-12-22; updated 2026-12-22T12:35Z** (projects, follow-ups, the
+Build agent, deny rules, snapshots). The phone's dev popup no longer writes
+`debug_tail.json` for a Syncthing → Roo Code watcher; it files its notes as
+one unattended OpenCode job on this PC — for Tail and for any of the
+developer's other Android apps (the side key, held in one of them, opens
+the popup for that app).
+
+### What runs where
+
+- `tail_bridge/dev_jobs.py` (store + one worker thread),
+  `dev_job_prompt.py` (prompt), `dev_job_runner.py` (subprocess),
+  `dev_projects.py` (which project builds which app), `dev_snapshot.py`
+  (pre-job snapshot), `dev_job_notify.py` (desktop alert) — no new service:
+  the `tail-bridge` entry in `tail_services.toml` runs them.
+- Endpoints (auth as usual): `POST /api/v1/dev/opencode`,
+  `GET /api/v1/dev/jobs`, `GET /api/v1/dev/jobs/{id}`,
+  `GET /api/v1/dev/jobs/latest`, `POST /api/v1/dev/jobs/{id}/followup`,
+  `POST /api/v1/dev/jobs/{id}/cancel`, `GET /api/v1/dev/projects`,
+  `POST` / `DELETE /api/v1/dev/projects/link`.
+- The worker starts from the bridge's lifespan, only when
+  `~/.opencode/bin/opencode` is executable, and runs
+  `opencode run --standalone --agent build --model zai-coding-plan/glm-5.4-low
+  --auto --format json` in the project's checkout — one job at a time.
+- **Projects:** `~/.config/tail_bridge/dev_projects.json`
+  (`{"name": {"dir": "…", "done": "…", "packages": ["com.example.x"]}}`);
+  hand edits are live; a damaged file is moved to `.json.damaged`.
+  Unregistered Gradle projects under `~/AndroidStudioProjects` and
+  `~/Projects` are offered on the phone when a new app's side key is first
+  held, and linking from there writes this file.
+- **Agent:** the `build` agent, with the job's own permission config
+  (`OPENCODE_CONFIG_CONTENT`). Denied: questions, `git push`, `git stash` /
+  `clean` / `reset --hard` / `checkout -- …` / `restore`, `sudo`, recursive
+  `rm -r`, `.env` access (`.env.example` allowed). The job prompt carries the
+  project's definition of done: tests, then `./gradlew installDebug` last
+  (so the app on the phone restarts once, not twice).
+- **Snapshot before each job:** the working tree, uncommitted work
+  included, is committed with a throwaway index to
+  `refs/tail-bridge/dev-jobs/<job id>` — neither files nor index touched;
+  newest 30 kept (`DEV_SNAPSHOT_KEEP`). A job that cannot be snapshotted
+  does not run. Recover from a snapshot *by hand*, in the TUI
+  (`git show <ref>:<path>`, `git checkout <ref> -- <path>`) — the agent
+  itself may not run those.
+- **Follow-ups:** to a queued job, merged as a note before it starts; to a
+  running or finished job, a new job with `parent_id` that continues the
+  session (`--session`). Nothing steers a run mid-flight.
+- State: `~/.config/tail_bridge/dev_jobs.json`. Timeout 45 min
+  (`DEV_JOB_TIMEOUT_SEC`). A job running when the bridge stops is reported
+  `failed: interrupted` and its session is terminated.
+- **When a job finishes:** `notify-send` here, and a `dev_job_done` entry in
+  the dashboard's history (`DEV_JOB_NOTIFY=0` disables both).
+
+### To change or inspect
+
+- Logs: the dashboard's history shows `dev_job` entries; the job record
+  holds the agent's final `reply`, its `session` id (continue it in the TUI
+  with that id) and the exact `prompt`.
+- Deploy after editing: restart only the bridge — `kill <uvicorn pid>` (never
+  `SIGKILL`; check no job is `queued`/`running` first), the supervisor
+  brings it back in ~15 s.
+- Tests: `cd tail_bridge && venv/bin/python3 -m unittest discover -p "test_dev*.py"`.
+- Not affected: `autoshare_roocode` (still runs for other projects; its
+  `debug_tail.json` source is simply inert now).
