@@ -104,7 +104,8 @@ import com.example.tail.data.BridgeClient
 import com.example.tail.data.SettingsRepository
 import com.example.tail.data.SearchStateStore
 import com.example.tail.data.PcEventQueueProcessor
-import com.example.tail.data.bridgeConnectionFrom
+import com.example.tail.data.bridge.bridgeCandidates
+import com.example.tail.data.bridge.serverLabel
 import com.example.tail.data.TextInputRepository
 import com.example.tail.data.applyDivider
 import com.example.tail.widget.ChessDeferredGameReconciler
@@ -174,6 +175,14 @@ fun HabitViewModel.toggleBridgeMovieHabit(habitName: String) {
 
 
 /**
+ * REMOTE-FIRST bridge candidates for the movie read paths, which must work
+ * while the laptop is off (it replicates the history to the server). Commands
+ * that are inherently FOR the laptop keep using `getBridgeConnection()`.
+ */
+private fun HabitViewModel.bridgeCandidatesNow(): List<Pair<String, String>> =
+    bridgeCandidates(_settings.value)
+
+/**
  * Fetches the latest movie suggestion from the desktop bridge.
  * Called when a movie-linked text-input habit is tapped.
  *
@@ -186,25 +195,44 @@ fun HabitViewModel.fetchMovieSuggestion(
     onResult: (BridgeMovie?) -> Unit
 ) {
     val s = _settings.value
-    if (!s.bridgeEnabled) {
-        onResult(null)
-        return
-    }
-    val conn = getBridgeConnection()
-    if (conn == null) {
+    if (!s.bridgeEnabled || bridgeCandidatesNow().isEmpty()) {
         onResult(null)
         return
     }
     viewModelScope.launch {
-        val movie = try {
-            movieBridgeService.fetchLatestSuggestion(conn.first, conn.second, excludeTitles)
-        } catch (e: Exception) {
-            Log.w(TAG, "Movie suggestion fetch failed: ${e.message}")
-            null
+        val movie = fromAnyBridge("Movie suggestion fetch") { url, token ->
+            movieBridgeService.fetchLatestSuggestion(url, token, excludeTitles)
         }
         _movieSuggestion.value = movie
         onResult(movie)
     }
+}
+
+/**
+ * Runs [block] against the REMOTE-FIRST bridge candidates and returns the
+ * first real answer.
+ *
+ * The laptop bridge replicates the movie history to the always-on server
+ * (tail_bridge/peer_sync.py), so the server is asked first and the laptop
+ * only when the server cannot answer. [block] returns null for "this bridge
+ * could not answer" (unreachable, endpoint missing, nothing served), which
+ * moves on to the next candidate; null from every candidate → null. An
+ * exception thrown by [block] counts the same way and is logged.
+ */
+internal suspend fun <T : Any> HabitViewModel.fromAnyBridge(
+    what: String,
+    block: suspend (url: String, token: String) -> T?
+): T? {
+    for ((url, token) in bridgeCandidatesNow()) {
+        val result = try {
+            block(url, token)
+        } catch (e: Exception) {
+            Log.w(TAG, "$what failed on $url: ${e.message}")
+            null
+        }
+        if (result != null) return result
+    }
+    return null
 }
 
 /** Clears the current movie suggestion (call when the dialog is dismissed). */
@@ -457,21 +485,34 @@ internal fun HabitViewModel.markMovieMarkerHandled(marker: String) {
  */
 
 
-/** Tests the bridge connection. */
+/** Tests the bridge connection — the always-on server first, then the laptop. */
 fun HabitViewModel.testBridgeConnection() {
-    val conn = getBridgeConnection()
-    if (conn == null) {
+    val candidates = bridgeCandidatesNow()
+    if (candidates.isEmpty()) {
         _bridgeStatus.value = "Configure Garmin connection first (same server, port $BRIDGE_PORT)"
         return
     }
     viewModelScope.launch {
         _bridgeStatus.value = "Testing connection…"
-        val ok = try {
-            movieBridgeService.testConnection(conn.first, conn.second)
-        } catch (e: Exception) {
-            false
+        var reached: String? = null
+        for ((url, token) in candidates) {
+            val ok = try {
+                movieBridgeService.testConnection(url, token)
+            } catch (e: Exception) {
+                false
+            }
+            if (ok) {
+                reached = url
+                break
+            }
         }
-        _bridgeStatus.value = if (ok) "✓ Bridge connected!" else "✗ Connection failed"
+        _bridgeStatus.value = if (reached != null) {
+            "✓ Bridge connected (${serverLabel(reached, _settings.value)})!"
+        } else {
+            "✗ Connection failed (tried " +
+                candidates.joinToString("/") { serverLabel(it.first, _settings.value) } +
+                ")"
+        }
     }
 }
 
@@ -914,22 +955,21 @@ fun HabitViewModel.fetchImdbBacklog(retryFailed: Boolean = false, onProgress: ((
  */
 internal suspend fun HabitViewModel.fetchBridgeDurations(): Map<String, Map<String, Int>> {
     if (!_settings.value.bridgeEnabled) return emptyMap()
-    val conn = getBridgeConnection() ?: return emptyMap()
-    return try {
-        movieBridgeService.fetchRecent(conn.first, conn.second, limit = 100)
-            .mapNotNull { movie ->
-                val minutes = movie.totalWatchMin?.takeIf { it > 0 } ?: return@mapNotNull null
-                val key = OmdbService.parseTitle(movie.title).cacheKey
-                key to mapOf(movie.date to minutes)
-            }
-            .groupBy({ it.first }, { it.second })
-            .mapValues { (_, pairs) ->
-                pairs.reduce { acc, map -> acc + map }  // same title watched on several days
-            }
-    } catch (e: Exception) {
-        Log.w(TAG, "Bridge duration fetch failed: ${e.message}")
-        emptyMap()
-    }
+    // An empty history counts as "could not answer" so the laptop gets its
+    // turn when the always-on server has no replica yet.
+    val movies = fromAnyBridge("Bridge duration fetch") { url, token ->
+        movieBridgeService.fetchRecent(url, token, limit = 100).takeIf { it.isNotEmpty() }
+    } ?: return emptyMap()
+    return movies
+        .mapNotNull { movie ->
+            val minutes = movie.totalWatchMin?.takeIf { it > 0 } ?: return@mapNotNull null
+            val key = OmdbService.parseTitle(movie.title).cacheKey
+            key to mapOf(movie.date to minutes)
+        }
+        .groupBy({ it.first }, { it.second })
+        .mapValues { (_, pairs) ->
+            pairs.reduce { acc, map -> acc + map }  // same title watched on several days
+        }
 }
 
 /**

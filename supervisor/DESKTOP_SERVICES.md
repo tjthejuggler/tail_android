@@ -571,6 +571,7 @@ Common causes:
 | File | Description |
 |------|-------------|
 | [`tail_bridge/bridge_server.py`](tail_bridge/bridge_server.py:1) | FastAPI server (port 8001) |
+| [`tail_bridge/peer_sync.py`](tail_bridge/peer_sync.py:1) | Laptop → server replication (movie cache, PC-widget queue) + ack relay |
 | [`tail_bridge/movie_watcher.py`](tail_bridge/movie_watcher.py:1) | KDE Activity DB poller daemon |
 | [`tail_bridge/movie_name_cleaner.py`](tail_bridge/movie_name_cleaner.py:1) | Filename→title parser |
 | [`tail_bridge/sources/base.py`](tail_bridge/sources/base.py:1) | BridgeSource ABC |

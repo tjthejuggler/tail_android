@@ -2108,7 +2108,11 @@ class SettingsRepository(private val context: Context) {
             prefs[KEY_BRIDGE_ENABLED] = enabled
             prefs[KEY_BRIDGE_URL] = url
             prefs[KEY_BRIDGE_TOKEN] = token
-            prefs[KEY_REMOTE_HOST_URL] = prefs[KEY_REMOTE_HOST_URL] ?: ""
+            // KEY_REMOTE_HOST_URL is deliberately NOT touched: it has a
+            // non-empty default (DEFAULT_REMOTE_HOST_URL) and its own setter
+            // (saveRemoteHostUrl). Persisting `prefs[...] ?: ""` here pinned
+            // "" over that default on the first bridge save, silently
+            // disabling the always-on server for every remote-first path.
         }
     }
 

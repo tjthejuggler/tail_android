@@ -95,7 +95,7 @@ import com.example.tail.data.applyDivider
 import com.example.tail.data.backup.BackupManager
 import com.example.tail.data.backup.BackupResult
 import com.example.tail.data.backup.HabitRestorePreview
-import com.example.tail.data.bridgeConnectionFrom
+import com.example.tail.data.bridge.bridgeConnectionFrom
 import com.example.tail.data.conditionalCappedFeedAmount
 import com.example.tail.data.conditionalLinkStorageKey
 import com.example.tail.data.conditionalSyncFeedAmount

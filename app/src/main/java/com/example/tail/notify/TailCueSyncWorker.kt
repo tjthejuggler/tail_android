@@ -15,10 +15,10 @@ import com.example.tail.data.ExperimentStatusStore
 import com.example.tail.data.HabitNotification
 import com.example.tail.data.NotificationStore
 import com.example.tail.data.SettingsRepository
-import com.example.tail.data.bridgeConnectionFrom
+import com.example.tail.data.bridge.bridgeCandidates
+import com.example.tail.data.movie.BridgeMovie
 import com.example.tail.data.movie.MovieBridgeService
 import com.example.tail.data.movie.MovieCacheStore
-import com.example.tail.data.remoteBridgeConnectionFrom
 import com.example.tail.data.tailcue.TailCue
 import com.example.tail.data.tailcue.TailCueService
 import kotlinx.coroutines.flow.first
@@ -82,16 +82,11 @@ class TailCueSyncWorker(appContext: Context, params: WorkerParameters) :
 
         var bridgeReached = false
 
-        // ── TailCue cues ─────────────────────────────────────────────────
-        // Remote (always-on server) bridge first, laptop bridge as fallback —
-        // TailCue pushes cues to the remote bridge, so warnings reach the
-        // phone even when the laptop is off.
-        val candidates = buildList {
-            remoteBridgeConnectionFrom(settings.remoteHostUrl, settings.garminAppToken)
-                ?.let { add(it) }
-            bridgeConnectionFrom(settings.garminProxyUrl, settings.garminAppToken)
-                ?.let { add(it) }
-        }
+        // ── TailCue cues + movie cache ───────────────────────────────────
+        // Remote (always-on server) bridge first, laptop bridge as fallback:
+        // TailCue pushes cues to the remote bridge, and the laptop replicates
+        // the movie history there — so both reach the phone with the laptop off.
+        val candidates = bridgeCandidates(settings)
         val service = TailCueService()
         var conn: Pair<String, String>? = null
         var cues: List<TailCue>? = null
@@ -160,28 +155,35 @@ class TailCueSyncWorker(appContext: Context, params: WorkerParameters) :
         }
 
         // ── Movie cache (merged from MovieSyncWorker, 2026-11-19) ────────
-        // The movie watcher runs on the laptop, so unlike cues this stays on
-        // the laptop bridge. Unreachable (PC off / away from home) is fine.
-        val movieConn = bridgeConnectionFrom(settings.garminProxyUrl, settings.garminAppToken)
-        if (movieConn != null) {
-            val fresh = try {
-                MovieBridgeService().fetchRecent(movieConn.first, movieConn.second, MovieCacheStore.CAPACITY)
+        // The movie watcher runs on the laptop, but the laptop bridge
+        // replicates the history to the always-on server
+        // (tail_bridge/peer_sync.py), so the same remote-first candidates
+        // serve it. An unreachable bridge (null) or an empty history moves
+        // on to the next candidate; none answering is fine (nothing saved).
+        var freshMovies: List<BridgeMovie>? = null
+        val movieService = MovieBridgeService()
+        for (c in candidates) {
+            val recent = try {
+                movieService.fetchRecent(c.first, c.second, MovieCacheStore.CAPACITY)
             } catch (e: Exception) {
-                Log.w(TAG, "Movie sync fetch failed: ${e.message}")
+                Log.w(TAG, "Movie sync fetch failed on ${c.first}: ${e.message}")
                 null
             }
-            if (fresh != null) {
-                bridgeReached = true
-                if (fresh.isNotEmpty()) {
-                    MovieCacheStore.save(applicationContext, fresh)
-                    Log.i(TAG, "Movie cache synced: ${fresh.size} entries, newest='${fresh.firstOrNull()?.title}'")
-                }
-                val habitName = settings.bridgeMovieHabits.firstOrNull {
-                    it in settings.textInputHabits
-                }
-                if (habitName != null) {
-                    HabitAsks.checkAndPostMovieAsk(applicationContext, habitName, fresh)
-                }
+            if (recent != null && recent.isNotEmpty()) {
+                freshMovies = recent
+                break
+            }
+        }
+        val fresh = freshMovies
+        if (fresh != null) {
+            bridgeReached = true
+            MovieCacheStore.save(applicationContext, fresh)
+            Log.i(TAG, "Movie cache synced: ${fresh.size} entries, newest='${fresh.firstOrNull()?.title}'")
+            val habitName = settings.bridgeMovieHabits.firstOrNull {
+                it in settings.textInputHabits
+            }
+            if (habitName != null) {
+                HabitAsks.checkAndPostMovieAsk(applicationContext, habitName, fresh)
             }
         }
 

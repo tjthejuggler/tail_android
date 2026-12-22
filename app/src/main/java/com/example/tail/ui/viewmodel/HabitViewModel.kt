@@ -94,7 +94,8 @@ import com.example.tail.data.applyDivider
 import com.example.tail.data.backup.BackupManager
 import com.example.tail.data.backup.BackupResult
 import com.example.tail.data.backup.HabitRestorePreview
-import com.example.tail.data.bridgeConnectionFrom
+import com.example.tail.data.bridge.bridgeCandidates
+import com.example.tail.data.bridge.bridgeConnectionFrom
 import com.example.tail.data.conditionalCappedFeedAmount
 import com.example.tail.data.conditionalLinkStorageKey
 import com.example.tail.data.conditionalSyncFeedAmount
@@ -850,22 +851,21 @@ class HabitViewModel(
 
     /**
      * Pulls the recent watch history from the bridge into the local cache.
-     * Returns the fresh list, or null when the bridge was unreachable (the
-     * cache is left untouched in that case).
+     * Asks the always-on server first (it serves the replica the laptop
+     * bridge pushes there) and the laptop only as the fallback. Returns the
+     * fresh list, or null when no bridge could answer (the cache is left
+     * untouched in that case).
      */
     internal suspend fun refreshMovieCacheFromBridge(): List<BridgeMovie>? {
-        val conn = getBridgeConnection() ?: return null
-        val fresh = try {
-            movieBridgeService.fetchRecent(conn.first, conn.second, MovieCacheStore.CAPACITY)
-        } catch (e: Exception) {
-            Log.w(TAG, "Movie cache refresh failed: ${e.message}")
-            null
+        // An empty history counts as "could not answer" so the laptop gets
+        // its turn when the server has no replica yet.
+        val fresh = fromAnyBridge("Movie cache refresh") { url, token ->
+            movieBridgeService.fetchRecent(url, token, MovieCacheStore.CAPACITY)
+                .takeIf { it.isNotEmpty() }
         } ?: return null
-        if (fresh.isNotEmpty()) {
-            MovieCacheStore.save(context, fresh)
-            movieCacheFetchedAt = System.currentTimeMillis()
-            _movieCache.value = fresh
-        }
+        MovieCacheStore.save(context, fresh)
+        movieCacheFetchedAt = System.currentTimeMillis()
+        _movieCache.value = fresh
         return fresh
     }
 
@@ -1284,10 +1284,16 @@ class HabitViewModel(
                     if (s.screensRelayFileUri.isNotEmpty() && s.habitScreens.isNotEmpty()) {
                         writeScreensRelayFile(s.habitScreens, s.activeScreenIndex, s.screensRelayFileUri)
                     }
-                    // Refresh the PC floating-widget config on startup and apply any
-                    // PC habit events that queued up while the app was closed.
-                    if (s.garminProxyUrl.isNotEmpty()) {
+                    // Refresh the PC floating-widget config on startup (a
+                    // command for the laptop, so it needs the laptop bridge)
+                    // and apply any PC habit events that queued up while the
+                    // app was closed (remote-first: the laptop replicates its
+                    // queue to the always-on server, so this works with the
+                    // laptop off too).
+                    if (bridgeConnectionFrom(s.garminProxyUrl, s.garminAppToken) != null) {
                         pushPcWidgetConfig()
+                    }
+                    if (bridgeCandidates(s).isNotEmpty()) {
                         withContext(Dispatchers.IO) {
                             PcEventQueueProcessor(context).processOnce()
                         }
@@ -3073,9 +3079,11 @@ class HabitViewModel(
             }
             // Drain the PC widget event queue on the bridge BEFORE reloading
             // the phone DB below, so sessions recorded on the PC show up in
-            // this same refresh. No-op when the bridge isn't configured.
+            // this same refresh. Remote-first (the laptop replicates its
+            // queue to the always-on server); no-op when no bridge is
+            // configured.
             try {
-                if (_settings.value.garminProxyUrl.isNotEmpty()) {
+                if (bridgeCandidates(_settings.value).isNotEmpty()) {
                     withContext(Dispatchers.IO) {
                         PcEventQueueProcessor(context).processOnce()
                     }

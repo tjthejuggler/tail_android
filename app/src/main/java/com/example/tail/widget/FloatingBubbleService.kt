@@ -33,7 +33,6 @@ import com.example.tail.MainActivity
 import com.example.tail.R
 import com.example.tail.data.AiIconRepository
 import com.example.tail.data.AppSettings
-import com.example.tail.data.BridgeClient
 import com.example.tail.data.health.GarminRepository
 import com.example.tail.data.health.GarminType
 import com.example.tail.data.HabitIncrementBus
@@ -43,7 +42,8 @@ import com.example.tail.data.PcEventQueueProcessor
 import com.example.tail.data.SettingsRepository
 import com.example.tail.data.appIconMonochromeOf
 import com.example.tail.data.appPackageNameOf
-import com.example.tail.data.bridgeConnectionFrom
+import com.example.tail.data.bridge.bridgeCandidates
+import com.example.tail.data.bridge.holdPcEventLongPoll
 import com.example.tail.data.dateString
 import com.example.tail.data.loadAppIconBitmap
 import com.example.tail.data.renderTextIconBitmap
@@ -423,12 +423,13 @@ class FloatingBubbleService : Service() {
     // The PC bubble widget appends habit events to the Tail Bridge queue.
     // While this service runs we drain that queue into the phone DB
     // (acking what we applied), so PC sessions are recorded even when the
-    // Tail app itself is not open. The drain uses the bridge's long-poll
-    // endpoint (pc_widget/events/wait), so a PC-side timer stop is applied
-    // ~instantly; bridges without that endpoint (404) fall back to the
-    // fixed interval. No-op when no Tail Bridge connection is configured.
+    // Tail app itself is not open. Remote-first: the laptop replicates its
+    // queue to the always-on server (tail_bridge/peer_sync.py), so PC
+    // sessions are drained whether or not the laptop is on. No-op when no
+    // Tail Bridge connection is configured.
     private val pcEventPollIntervalMs = 45_000L
-    private var pcEventLongPollSupported = true
+    /** Per-bridge set for [holdPcEventLongPoll]: URLs without the long-poll. */
+    private val pcEventLongPollUnsupported = mutableSetOf<String>()
     private val pcEventPollRunnable = Runnable { pollPcEventQueue() }
 
     private fun pollPcEventQueue() {
@@ -436,23 +437,19 @@ class FloatingBubbleService : Service() {
             var nextDelayMs = pcEventPollIntervalMs
             try {
                 val settings = settingsRepo.settingsFlow.first()
-                if (settings.garminProxyUrl.isNotEmpty()) {
+                // Remote-first: the laptop replicates its queue to the
+                // always-on server (tail_bridge/peer_sync.py), so PC sessions
+                // are drained whether or not the laptop is on.
+                val bridges = bridgeCandidates(settings)
+                if (bridges.isNotEmpty()) {
                     PcEventQueueProcessor(applicationContext).processOnce()
-                    val bridge = bridgeConnectionFrom(
-                        settings.garminProxyUrl, settings.garminAppToken)
-                    if (bridge != null && pcEventLongPollSupported) {
-                        // Hold the connection open until the bridge has
-                        // something (or the timeout passes) — instant pickup.
-                        val waitSec = pcEventPollIntervalMs / 1000
-                        val result = BridgeClient().fetchWithStatus(
-                            bridge.first, bridge.second,
-                            "pc_widget/events/wait?timeout=$waitSec",
-                            readTimeoutMs = (pcEventPollIntervalMs + 10_000L).toInt())
-                        when (result?.first) {
-                            200 -> nextDelayMs = 1_000L
-                            404 -> pcEventLongPollSupported = false // old bridge
-                        }
-                    }
+                    // Holds the poll on the first bridge that answers; true =
+                    // it answered 200 (event or timeout), so re-drain at once.
+                    val answered = holdPcEventLongPoll(
+                        bridges, pcEventLongPollUnsupported,
+                        waitSec = (pcEventPollIntervalMs / 1000).toInt(),
+                        readTimeoutMs = (pcEventPollIntervalMs + 10_000L).toInt())
+                    if (answered) nextDelayMs = 1_000L
                 }
             } catch (e: Exception) {
                 Log.w("FloatingBubbleService", "PC event poll failed: ${e.message}")

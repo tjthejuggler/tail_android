@@ -131,6 +131,11 @@ class GarminService {
     /**
      * Validates the Garmin proxy connection and credentials.
      * Returns true if connection succeeds, false otherwise.
+     *
+     * Probes `/api/v1/cache-info`: a pure cache read (no Garmin login), so it
+     * is cheap and a 2xx means exactly "proxy up, token accepted". The older
+     * probe hit `/api/v1/health-metrics`, which 404s whenever yesterday has
+     * no data yet — a reachable proxy then looked unreachable.
      */
     suspend fun validateConnection(
         proxyUrl: String,
@@ -138,7 +143,7 @@ class GarminService {
     ): Boolean = suspendCoroutine { continuation ->
         try {
             val cleanUrl = proxyUrl.trim().trimEnd('/')
-            val url = URL("$cleanUrl/api/v1/health-metrics")
+            val url = URL("$cleanUrl/api/v1/cache-info")
             val conn = url.openConnection() as HttpURLConnection
             conn.requestMethod = "GET"
             conn.setRequestProperty("User-Agent", USER_AGENT)

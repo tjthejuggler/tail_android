@@ -17,9 +17,11 @@ import com.example.tail.data.TextInputRepository
 import com.example.tail.data.TimedDataRepository
 import com.example.tail.data.TimedEntry
 import com.example.tail.data.appLinkPackageName
+import com.example.tail.data.bridge.bridgeConnectionFrom
 import com.example.tail.data.isAppLink
 import com.example.tail.data.isMinutesKey
 import com.example.tail.data.meal.MealLogRepository
+import com.example.tail.data.bridge.remoteBridgeConnectionFrom
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -176,31 +178,23 @@ internal object CompanionReadEndpoints {
         val cols = projection ?: arrayOf(COL_BRIDGE_URL, COL_BRIDGE_TOKEN)
         val cursor = MatrixCursor(cols)
         if (settings == null || !settings.companionApiEnabled) return cursor
-        // Same resolution rules as BridgeBackupManager: explicit bridgeUrl
-        // first, else derive from the Garmin proxy host; token falls back to
-        // the Garmin app token when no dedicated bridge token is set.
-        val url = settings.bridgeUrl.ifBlank { deriveBridgeUrlFromProxy(settings.garminProxyUrl) }
+        // Token as in BridgeBackupManager: the dedicated bridge token, else
+        // the Garmin app token (both bridges accept it). The URL prefers the
+        // ALWAYS-ON server: TailCue (and the Hoot export it ingests) runs
+        // there, so the companion reaches it with the laptop off too. Falls
+        // back to the explicit bridgeUrl, else the laptop bridge derived
+        // from the Garmin proxy host.
         val token = settings.bridgeToken.ifBlank { settings.garminAppToken }
-        if (url.isBlank() || token.isBlank()) return cursor
+        val url = remoteBridgeConnectionFrom(settings.remoteHostUrl, token)?.first
+            ?: settings.bridgeUrl.ifBlank {
+                bridgeConnectionFrom(settings.garminProxyUrl, token)?.first
+            }
+        if (url.isNullOrBlank() || token.isBlank()) return cursor
         emit(cursor, cols, mapOf(
             COL_BRIDGE_URL to url,
             COL_BRIDGE_TOKEN to token
         ))
         return cursor
-    }
-
-    /** "http://host:port" from a proxy URL, mirroring HabitViewModelGarmin. */
-    private fun deriveBridgeUrlFromProxy(proxyUrl: String): String {
-        if (proxyUrl.isBlank()) return ""
-        return try {
-            val clean = proxyUrl.trim().trimEnd('/')
-            val uri = java.net.URI(clean)
-            val scheme = uri.scheme ?: "http"
-            val host = uri.host ?: return ""
-            "$scheme://$host:8001"
-        } catch (_: Exception) {
-            ""
-        }
     }
 
     /** One row: [COL_API_VERSION, COL_MIN_SUPPORTED_VERSION, COL_FEATURES]. */

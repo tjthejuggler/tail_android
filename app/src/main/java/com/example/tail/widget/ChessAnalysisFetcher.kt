@@ -76,10 +76,10 @@ object ChessAnalysisFetcher {
     suspend fun bridgeCandidates(
         settings: com.example.tail.data.AppSettings
     ): BridgeCredentials? {
-        val remote = com.example.tail.data.remoteBridgeConnectionFrom(
+        val remote = com.example.tail.data.bridge.remoteBridgeConnectionFrom(
             settings.remoteHostUrl, settings.garminAppToken
         )
-        val local = com.example.tail.data.bridgeConnectionFrom(
+        val local = com.example.tail.data.bridge.bridgeConnectionFrom(
             settings.garminProxyUrl, settings.garminAppToken
         )
         val primary = remote ?: local ?: return null

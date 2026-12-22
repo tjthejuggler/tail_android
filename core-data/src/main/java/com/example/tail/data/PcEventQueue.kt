@@ -4,7 +4,12 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import com.example.tail.data.HabitIncrementBus
+import com.example.tail.data.bridge.PcEventDedupStore
+import com.example.tail.data.bridge.bridgeCandidates
+import com.example.tail.data.bridge.bridgeConnectionFrom
+import com.example.tail.data.bridge.garminProxyCandidatesLaptopFirst
 import com.example.tail.data.health.GarminRepository
+import com.example.tail.data.health.fetchCurrentMonthFailover
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
 import kotlinx.coroutines.flow.first
@@ -39,60 +44,8 @@ private const val TAG = "PcEventQueue"
 /** Port the Tail Bridge listens on (Garmin proxy uses 8000, bridge 8001). */
 const val PC_WIDGET_BRIDGE_PORT = 8001
 
-/**
- * Derives the (url, token) bridge connection from Garmin settings, or null
- * when the Garmin proxy URL / app token are not configured. Mirrors
- * HabitViewModel.deriveBridgeUrl so callers need no extra wiring.
- */
-fun bridgeConnectionFrom(garminProxyUrl: String, garminAppToken: String): Pair<String, String>? {
-    if (garminProxyUrl.isBlank() || garminAppToken.isEmpty()) return null
-    return try {
-        val clean = garminProxyUrl.trim().trimEnd('/')
-        val uri = java.net.URI(clean)
-        val scheme = uri.scheme ?: "http"
-        val host = uri.host ?: return null
-        "$scheme://$host:$PC_WIDGET_BRIDGE_PORT" to garminAppToken
-    } catch (e: Exception) {
-        null
-    }
-}
-
-/**
- * Bridge connection on the ALWAYS-ON remote server (see
- * [com.example.tail.data.AppSettings.remoteHostUrl]), or null when unset.
- * Device-independent features prefer this so they survive the laptop
- * being off.
- */
-fun remoteBridgeConnectionFrom(remoteHostUrl: String, garminAppToken: String): Pair<String, String>? {
-    if (remoteHostUrl.isBlank() || garminAppToken.isEmpty()) return null
-    return try {
-        val clean = remoteHostUrl.trim().trimEnd('/')
-        val uri = java.net.URI(clean)
-        val scheme = uri.scheme ?: "http"
-        val host = uri.host ?: return null
-        "$scheme://$host:$PC_WIDGET_BRIDGE_PORT" to garminAppToken
-    } catch (e: Exception) {
-        null
-    }
-}
-
-/**
- * Garmin-proxy URL on the remote server (port 8000), or "" when no remote
- * host is configured. The remote proxy serves the same cache the laptop
- * proxy serves, fetched on the server's own schedule.
- */
-fun remoteProxyUrlFrom(remoteHostUrl: String): String {
-    if (remoteHostUrl.isBlank()) return ""
-    return try {
-        val clean = remoteHostUrl.trim().trimEnd('/')
-        val uri = java.net.URI(clean)
-        val scheme = uri.scheme ?: "http"
-        val host = uri.host ?: return ""
-        "$scheme://$host:8000"
-    } catch (e: Exception) {
-        ""
-    }
-}
+// Which bridge(s) to talk to (laptop / always-on remote server, and in which
+// order) is resolved in bridge/BridgeEndpoints.kt.
 
 /** Validated, ready-to-apply event. */
 data class PcHabitEvent(
@@ -250,7 +203,13 @@ class PcEventQueueProcessor(private val context: Context) {
     /**
      * One processing pass: pull unacked events from the bridge, apply
      * everything new, ack it. Safe to call repeatedly; cheap no-op when
-     * the bridge is unreachable or nothing is pending.
+     * every bridge is unreachable or nothing is pending.
+     *
+     * Bridges are tried remote-first (see [bridgeCandidates]). The laptop
+     * replicates its queue to the remote bridge and drains the acks the
+     * phone leaves there (tail_bridge/peer_sync.py), so whichever bridge
+     * answers holds every pending event — PC sessions keep arriving while
+     * the laptop is off, and the phone only ever acks the bridge it used.
      */
     suspend fun processOnce(): PcEventQueueResult = processMutex.withLock {
         val settings = try {
@@ -258,29 +217,52 @@ class PcEventQueueProcessor(private val context: Context) {
         } catch (e: Exception) {
             return PcEventQueueResult()
         }
-        val bridge = bridgeConnectionFrom(settings.garminProxyUrl, settings.garminAppToken)
-            ?: return PcEventQueueResult()
         if (settings.fileUri.isEmpty()) return PcEventQueueResult()
 
+        val client = BridgeClient()
+        for (bridge in bridgeCandidates(settings)) {
+            // null = unreachable or the endpoint does not exist there →
+            // try the next bridge. A reachable bridge with an empty queue
+            // ends the pass (nothing is pending anywhere).
+            val eventsJson = client.fetch(bridge.first, bridge.second, "pc_widget/events")
+                ?: continue
+            val events = PcEventQueueCodec.parseEvents(eventsJson.toString())
+            if (events.isEmpty()) return@withLock PcEventQueueResult()
+            return@withLock applyAndAck(client, bridge.first, bridge.second, events, settings)
+        }
+        PcEventQueueResult()
+    }
+
+    private suspend fun applyAndAck(
+        client: BridgeClient,
+        bridgeUrl: String,
+        token: String,
+        events: List<PcHabitEvent>,
+        settings: AppSettings
+    ): PcEventQueueResult {
         var applied = 0
         var skipped = 0
         try {
-            val client = BridgeClient()
-            val eventsJson = client.fetch(bridge.first, bridge.second, "pc_widget/events")
-                ?: return PcEventQueueResult()
-            val events = PcEventQueueCodec.parseEvents(eventsJson.toString())
-            if (events.isEmpty()) return PcEventQueueResult()
-
             val habitsUri = Uri.parse(settings.fileUri)
             val habitsRepo = HabitsRepository()
             val tsRepo = HabitTimestampRepository(context)
+            val dedup = PcEventDedupStore.load(context)
             val newAckIds = mutableListOf<String>()
             val touchedHabits = mutableSetOf<String>()
 
             for (event in events) {
+                // Applied earlier through either bridge (re-served after a
+                // lost ack or before the bridges converged): never apply
+                // twice — just ack it again so this bridge prunes it too.
+                if (dedup.contains(event.id)) {
+                    Log.i(TAG, "PC event ${event.id} (${event.habit}) already applied — re-acking only")
+                    newAckIds.add(event.id)
+                    continue
+                }
                 try {
                     val outcome = applyEvent(event, settings, habitsUri, habitsRepo, tsRepo)
                     if (outcome) applied++ else skipped++
+                    dedup.add(event.id)
                     newAckIds.add(event.id)
                     touchedHabits.add(event.habit)
                 } catch (e: Exception) {
@@ -289,15 +271,20 @@ class PcEventQueueProcessor(private val context: Context) {
                 }
             }
 
+            // Persist BEFORE acking: a crash in between re-delivers the
+            // event, and the ring then suppresses the second apply.
+            if (newAckIds.isNotEmpty()) PcEventDedupStore.save(context, dedup)
+
             if (newAckIds.isNotEmpty()) {
                 val ackBody = org.json.JSONObject()
                     .put("processed", org.json.JSONArray(newAckIds))
-                val ackResp = client.post(bridge.first, bridge.second, "pc_widget/acks", ackBody)
+                val ackResp = client.post(bridgeUrl, token, "pc_widget/acks", ackBody)
                 if (ackResp == null) {
-                    // Acks failed — events will re-apply next poll. Undo nothing
-                    // (counts are additive); log loudly instead.
-                    Log.e(TAG, "Applied ${newAckIds.size} PC events but FAILED to ack them — " +
-                        "they may double-apply on the next poll")
+                    // The ack was lost — the bridge will re-serve these ids,
+                    // but the ring above turns that re-delivery into a
+                    // re-ack instead of a second apply.
+                    Log.w(TAG, "Ack failed for ${newAckIds.size} PC events on $bridgeUrl — " +
+                        "they will be re-served and re-acked on the next pass")
                 }
             }
 
@@ -308,7 +295,7 @@ class PcEventQueueProcessor(private val context: Context) {
         } catch (e: Exception) {
             Log.w(TAG, "PC event queue pass failed: ${e.message}")
         }
-        PcEventQueueResult(applied = applied, skipped = skipped)
+        return PcEventQueueResult(applied = applied, skipped = skipped)
     }
 
     /**
@@ -411,14 +398,16 @@ class PcEventQueueProcessor(private val context: Context) {
             return@withContext true
         }
         if (event.kind == "garmin_refresh") {
-            // Control signal queued after a PC-side Garmin fetch (the
-            // dashboard sync button): re-pull + re-apply Garmin metrics NOW
-            // instead of waiting for the 2-hourly worker. No increment.
+            // Control signal queued by the LAPTOP bridge right after a
+            // dashboard-triggered fetch: re-pull + re-apply Garmin metrics NOW.
+            // No increment. The laptop cache is the freshest for this event,
+            // so it is tried first; the always-on remote proxy answers when
+            // the laptop has gone offline since queueing it.
             try {
                 val repo = GarminRepository(context)
-                val fresh = repo.fetchCurrentMonthData(
-                    settings.garminProxyUrl, settings.garminAppToken,
-                    settings.garminDateOfBirth)
+                val fresh = repo.fetchCurrentMonthFailover(
+                    garminProxyCandidatesLaptopFirst(settings),
+                    settings.garminAppToken, settings.garminDateOfBirth)
                 if (fresh.isNotEmpty()) {
                     repo.mergeAndCacheDailyData(fresh)
                     AppHooks.onGarminDataRefreshed?.invoke(context, fresh)

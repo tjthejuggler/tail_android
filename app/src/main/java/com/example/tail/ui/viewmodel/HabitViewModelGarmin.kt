@@ -25,6 +25,9 @@ import com.example.tail.data.movie.BridgeMovie
 import com.example.tail.data.chess.ChessComType
 import com.example.tail.data.health.GarminRepository
 import com.example.tail.data.health.GarminType
+import com.example.tail.data.health.fetchCurrentMonthFailover
+import com.example.tail.data.health.firstReachableProxy
+import com.example.tail.data.health.healthCheckFailover
 import com.example.tail.data.GitHubApiException
 import com.example.tail.data.GitHubMetric
 import com.example.tail.data.GitHubRateLimitException
@@ -104,7 +107,10 @@ import com.example.tail.data.BridgeClient
 import com.example.tail.data.SettingsRepository
 import com.example.tail.data.SearchStateStore
 import com.example.tail.data.PcEventQueueProcessor
-import com.example.tail.data.bridgeConnectionFrom
+import com.example.tail.data.bridge.garminProxyCandidates
+import com.example.tail.data.bridge.garminProxyCandidatesLaptopFirst
+import com.example.tail.data.bridge.serverLabel
+import com.example.tail.data.bridge.serverLabels
 import com.example.tail.data.TextInputRepository
 import com.example.tail.data.applyDivider
 import com.example.tail.widget.ChessDeferredGameReconciler
@@ -158,11 +164,12 @@ internal fun HabitViewModel.stopGarminPolling() {
  */
 internal suspend fun HabitViewModel.syncGarminCurrentMonth() {
     val s = _settings.value
+    val proxies = garminProxyCandidates(s)
     // Early returns must NOT be silent — a quiet return here was invisible to
     // the user and made "Garmin not syncing" undiagnosable (2026-09-26).
-    if (!s.garminEnabled || s.garminProxyUrl.isEmpty() || s.garminAppToken.isEmpty()) {
+    if (!s.garminEnabled || s.garminAppToken.isEmpty() || proxies.isEmpty()) {
         Log.w(TAG, "Garmin sync skipped: disabled or unconfigured " +
-            "(enabled=${s.garminEnabled}, urlSet=${s.garminProxyUrl.isNotEmpty()}, " +
+            "(enabled=${s.garminEnabled}, proxies=${proxies.size}, " +
             "tokenSet=${s.garminAppToken.isNotEmpty()})")
         return
     }
@@ -177,7 +184,16 @@ internal suspend fun HabitViewModel.syncGarminCurrentMonth() {
 
     try {
         _garminSyncStatus.value = "Syncing Garmin data…"
-        val monthData = garminRepo.fetchCurrentMonthData(s.garminProxyUrl, s.garminAppToken, s.garminDateOfBirth)
+        // Remote first: this on-resume sync is the only periodic Garmin path
+        // since the 2 h worker was retired (2026-11-25), so it must not
+        // depend on the laptop being on.
+        val monthData = garminRepo.fetchCurrentMonthFailover(
+            proxies, s.garminAppToken, s.garminDateOfBirth)
+        if (monthData.isEmpty()) {
+            // Every candidate swallowed its errors and served nothing — until
+            // now that still ended in "Last sync".
+            throw IllegalStateException("no data from the ${serverLabels(proxies, s)} proxy")
+        }
         val today = LocalDate.now().toString()
         Log.d(TAG, "Garmin sync: fetched types=${monthData.keys}, " +
             "links=${s.garminHabitLinks}, " +
@@ -241,7 +257,10 @@ internal fun HabitViewModel.mergeIntoGarminMonthlyData(fresh: Map<GarminType, Ma
  */
 fun HabitViewModel.fetchGarminBacklog() {
     val s = _settings.value
-    if (!s.garminEnabled || s.garminProxyUrl.isEmpty() || s.garminAppToken.isEmpty()) {
+    // Laptop first (years of cache; the server keeps a rolling window), the
+    // always-on server as the fallback for when the laptop is off.
+    val proxies = garminProxyCandidatesLaptopFirst(s)
+    if (!s.garminEnabled || s.garminAppToken.isEmpty() || proxies.isEmpty()) {
         _garminSyncStatus.value = "Enable Garmin and set connection settings first"
         return
     }
@@ -252,6 +271,12 @@ fun HabitViewModel.fetchGarminBacklog() {
 
     viewModelScope.launch {
         try {
+            // Pick the proxy BEFORE resetting anything: fetchEntireBacklog
+            // swallows per-month network failures and would report success
+            // against a dead proxy — after the reset below had wiped the data.
+            val proxyUrl = garminRepo.firstReachableProxy(proxies, s.garminAppToken)
+                ?: throw IllegalStateException("no Garmin proxy reachable (${serverLabels(proxies, s)})")
+
             // Reset all Garmin-linked habits to 0 for all dates so that
             // stale proxy values are cleared before re-applying.
             _garminSyncStatus.value = "Resetting linked habit data…"
@@ -259,7 +284,7 @@ fun HabitViewModel.fetchGarminBacklog() {
 
             _garminSyncStatus.value = "Fetching entire backlog…"
             val allData = garminRepo.fetchEntireBacklog(
-                s.garminProxyUrl,
+                proxyUrl,
                 s.garminAppToken,
                 s.garminDateOfBirth
             ) { done, total ->
@@ -351,7 +376,10 @@ internal suspend fun HabitViewModel.resetGarminHabitData(settings: AppSettings) 
  */
 fun HabitViewModel.testGarminConnection() {
     val s = _settings.value
-    if (s.garminProxyUrl.isEmpty() || s.garminAppToken.isEmpty()) {
+    // Laptop first: the "sync from laptop" button (followed by the
+    // whole-archive merge); the always-on server answers when it is off.
+    val proxies = garminProxyCandidatesLaptopFirst(s)
+    if (s.garminAppToken.isEmpty() || proxies.isEmpty()) {
         _garminSyncStatus.value = "Set proxy URL and app token first"
         return
     }
@@ -359,12 +387,15 @@ fun HabitViewModel.testGarminConnection() {
     viewModelScope.launch {
         try {
             _garminSyncStatus.value = "Testing connection…"
-            val result = garminRepo.performHealthCheck(s.garminProxyUrl, s.garminAppToken)
+            // Any failure — unreachable, rejected token, Garmin login — moves
+            // on to the next proxy rather than giving up.
+            val (proxyUrl, result) = garminRepo.healthCheckFailover(proxies, s.garminAppToken)
 
             if (result.success) {
                 val message = buildString {
                     append("✓ Connection successful!\n")
-                    append("  Proxy: ${if (result.proxyRunning) "Running" else "Not running"}\n")
+                    append("  Proxy (${serverLabel(proxyUrl, s)}): " +
+                        "${if (result.proxyRunning) "Running" else "Not running"}\n")
                     append("  Garmin: ${if (result.garminConnected) "Connected" else "Not connected"}\n")
                     if (result.dataAvailable) {
                         append("  Data: Available")
@@ -375,15 +406,16 @@ fun HabitViewModel.testGarminConnection() {
                 // After a successful test, fetch the full proxy backlog and merge it.
                 // This is the "sync from laptop" path: historic JSON data stays intact,
                 // but any dates the laptop has (recent days, corrected values) overwrite.
-                Log.d(TAG, "Garmin test ok: enabled=${s.garminEnabled}, " +
+                Log.d(TAG, "Garmin test ok (${serverLabel(proxyUrl, s)}): enabled=${s.garminEnabled}, " +
                     "links=${s.garminHabitLinks.size}, fileUriSet=${s.fileUri.isNotEmpty()}")
                 if (s.garminEnabled && s.garminHabitLinks.isNotEmpty() && s.fileUri.isNotEmpty()) {
-                    syncGarminBacklog()
+                    syncGarminBacklog(proxyUrl)
                 } else {
                     Log.w(TAG, "Garmin sync skipped after test — guard not satisfied")
                 }
             } else {
-                _garminSyncStatus.value = "✗ Connection failed: ${result.message}"
+                _garminSyncStatus.value =
+                    "✗ Connection failed (${serverLabels(proxies, s)}): ${result.message}"
             }
         } catch (e: Exception) {
             _garminSyncStatus.value = "✗ Error: ${e.message}"
@@ -413,16 +445,25 @@ fun HabitViewModel.testGarminConnection() {
  * a full clear+fetch from the proxy (useful when you want to discard everything
  * and re-fetch from Garmin's API).
  */
-internal suspend fun HabitViewModel.syncGarminBacklog() {
+internal suspend fun HabitViewModel.syncGarminBacklog(proxyUrl: String? = null) {
     val s = _settings.value
-    if (!s.garminEnabled || s.garminProxyUrl.isEmpty() || s.garminAppToken.isEmpty()) return
+    if (!s.garminEnabled || s.garminAppToken.isEmpty()) return
     if (s.garminHabitLinks.isEmpty()) return
     if (s.fileUri.isEmpty()) return
+    val proxies = garminProxyCandidatesLaptopFirst(s)
+    if (proxies.isEmpty()) return
 
     try {
-        _garminSyncStatus.value = "Fetching laptop data…"
+        // The caller passes the proxy that just passed its health check; a
+        // standalone call picks the first reachable one (laptop, then server).
+        val proxy = proxyUrl
+            ?: garminRepo.firstReachableProxy(proxies, s.garminAppToken)
+            ?: throw IllegalStateException("no Garmin proxy reachable")
+        val label = serverLabel(proxy, s)
+
+        _garminSyncStatus.value = "Fetching $label data…"
         val allData = garminRepo.fetchEntireBacklog(
-            s.garminProxyUrl,
+            proxy,
             s.garminAppToken,
             s.garminDateOfBirth
         ) { done, total ->
@@ -433,7 +474,7 @@ internal suspend fun HabitViewModel.syncGarminBacklog() {
         // historic integers in place). Merged AFTER the backlog so precise
         // values win for every date they cover.
         val vo2Precise = garminRepo.refreshVo2PreciseHistory(
-            s.garminProxyUrl, s.garminAppToken
+            proxy, s.garminAppToken
         )
         val effectiveAllData = if (vo2Precise.isNotEmpty()) {
             val vo2Series = vo2Precise[GarminType.VO2_MAX] ?: emptyMap()
@@ -441,8 +482,8 @@ internal suspend fun HabitViewModel.syncGarminBacklog() {
                 it[GarminType.VO2_MAX] = (allData[GarminType.VO2_MAX] ?: emptyMap()) + vo2Series
             }
         } else allData
-        _garminSyncStatus.value = "Merging laptop data…"
-        // Persist to cache so laptop data survives restarts.
+        _garminSyncStatus.value = "Merging $label data…"
+        // Persist to cache so proxy data survives restarts.
         withContext(Dispatchers.IO) { garminRepo.mergeAndCacheDailyData(effectiveAllData) }
         // Load the merged cache (proxy + historic import) and apply to habits.
         // This ensures imported data (e.g. swim activities from months ago) is
@@ -451,7 +492,8 @@ internal suspend fun HabitViewModel.syncGarminBacklog() {
         mergeIntoGarminMonthlyData(mergedData)
         val syncSettings = autoLinkMissingGarminHabits(mergedData)
         applyGarminData(mergedData, syncSettings)
-        _garminSyncStatus.value = "Sync complete! Laptop data merged."
+        _garminSyncStatus.value =
+            "Sync complete! ${label.replaceFirstChar { it.uppercase() }} data merged."
     } catch (e: Exception) {
         Log.e(TAG, "Garmin backlog sync failed: ${e.message}")
         _garminSyncStatus.value = "Failed: ${e.message?.take(50)}"

@@ -9,7 +9,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.example.tail.data.SettingsRepository
-import com.example.tail.data.remoteProxyUrlFrom
+import com.example.tail.data.bridge.remoteProxyUrlFrom
 import com.example.tail.data.health.GarminRepository
 import com.example.tail.data.health.DailyValueMap
 import com.example.tail.data.health.GarminType

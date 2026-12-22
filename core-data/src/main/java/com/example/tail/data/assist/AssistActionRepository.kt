@@ -5,7 +5,7 @@ import android.net.Uri
 import android.util.Log
 import com.example.tail.data.BridgeClient
 import com.example.tail.data.SettingsRepository
-import com.example.tail.data.bridgeConnectionFrom
+import com.example.tail.data.bridge.bridgeConnectionFrom
 import com.example.tail.data.debug.DebugPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first

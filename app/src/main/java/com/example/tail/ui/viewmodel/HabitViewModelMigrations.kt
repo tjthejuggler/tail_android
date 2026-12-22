@@ -104,7 +104,7 @@ import com.example.tail.data.BridgeClient
 import com.example.tail.data.SettingsRepository
 import com.example.tail.data.SearchStateStore
 import com.example.tail.data.PcEventQueueProcessor
-import com.example.tail.data.bridgeConnectionFrom
+import com.example.tail.data.bridge.bridgeConnectionFrom
 import com.example.tail.data.EpisodeDataRepository
 import com.example.tail.data.TextInputRepository
 import com.example.tail.data.applyDivider

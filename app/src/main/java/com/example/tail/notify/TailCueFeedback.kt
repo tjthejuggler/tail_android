@@ -5,8 +5,8 @@ import android.util.Log
 import com.example.tail.data.HabitNotification
 import com.example.tail.data.NotificationStore
 import com.example.tail.data.SettingsRepository
-import com.example.tail.data.bridgeConnectionFrom
-import com.example.tail.data.remoteBridgeConnectionFrom
+import com.example.tail.data.bridge.bridgeConnectionFrom
+import com.example.tail.data.bridge.remoteBridgeConnectionFrom
 import com.example.tail.data.tailcue.TailCue
 import com.example.tail.data.tailcue.TailCueService
 import kotlinx.coroutines.Dispatchers

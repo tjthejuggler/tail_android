@@ -33,6 +33,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.lifecycleScope
 import com.example.tail.data.SettingsRepository
+import com.example.tail.data.bridge.bridgeCandidates
+import com.example.tail.data.bridge.serverLabel
 import com.example.tail.ui.theme.TailTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -93,14 +95,14 @@ class PaperclipShareActivity : ComponentActivity() {
     private fun submitToBridge(sharedText: String) {
         lifecycleScope.launch {
             val settings = settingsRepo.settingsFlow.first()
-            // The stored proxy URL may point at the Garmin proxy (:8000);
-            // the Tail Bridge with the paperclip endpoints listens on :8001.
-            val baseUrl = settings.garminProxyUrl
-                .trim().trimEnd('/')
-                .replace(Regex(":8000$"), ":8001")
             val token = settings.garminAppToken
-
-            if (baseUrl.isEmpty() || token.isEmpty()) {
+            // REMOTE FIRST: the Paperclip backend drains the ALWAYS-ON server's
+            // bridge, so that is where a share must land — with the laptop off
+            // too. The laptop bridge (Tail Bridge = same host as the Garmin
+            // proxy, port 8001) is only the fallback when the server is
+            // unreachable.
+            val bridges = bridgeCandidates(settings)
+            if (token.isEmpty() || bridges.isEmpty()) {
                 Toast.makeText(
                     this@PaperclipShareActivity,
                     "Bridge not configured (set proxy URL/token in settings)",
@@ -118,14 +120,26 @@ class PaperclipShareActivity : ComponentActivity() {
                 put("source", "tail_android")
             }
 
-            val response = bridgeClient.post(
-                baseUrl, token, "paperclip/submit", body
-            )
+            // The first bridge that answers (null = unreachable) takes the
+            // share; `queued` is its verdict.
+            var landedOn: String? = null
+            var queued = false
+            for ((baseUrl, bridgeToken) in bridges) {
+                val response = bridgeClient.post(baseUrl, bridgeToken, "paperclip/submit", body)
+                if (response != null) {
+                    landedOn = baseUrl
+                    queued = response.optBoolean("queued")
+                    break
+                }
+            }
 
-            if (response?.optBoolean("queued") == true) {
+            if (queued && landedOn != null) {
+                val where = serverLabel(landedOn, settings)
                 Toast.makeText(
                     this@PaperclipShareActivity,
-                    "Queued for Paperclip timeline ✓", Toast.LENGTH_SHORT
+                    if (where == "remote") "Queued for Paperclip timeline ✓"
+                    else "Queued on the laptop bridge (server unreachable)",
+                    Toast.LENGTH_SHORT
                 ).show()
             } else {
                 Toast.makeText(

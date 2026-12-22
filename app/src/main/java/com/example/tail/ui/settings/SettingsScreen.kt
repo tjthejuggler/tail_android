@@ -103,6 +103,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.tail.data.AiModelInfo
+import com.example.tail.data.bridge.bridgeCandidates
 import com.example.tail.data.chess.ChessComType
 import com.example.tail.data.health.GarminType
 import com.example.tail.data.health.ImportResult
@@ -1934,9 +1935,10 @@ private fun BridgeSettingsSection(
     var enabled by remember(settings.bridgeEnabled) { mutableStateOf(settings.bridgeEnabled) }
 
     // The bridge URL/token are auto-derived from the Garmin connection settings
-    // (same PC, same token, port 8001 instead of 8000). No manual entry needed.
-    val garminConfigured = settings.garminProxyUrl.isNotEmpty() &&
-                           settings.garminAppToken.isNotEmpty()
+    // (same servers, same token, port 8001 instead of 8000). No manual entry
+    // needed. "Configured" = any bridge is reachable by settings: the remote
+    // server alone is enough (its host is the always-on one).
+    val garminConfigured = bridgeCandidates(settings).isNotEmpty()
 
     Column {
         Text("🎬 Tail Bridge", fontWeight = FontWeight.Bold, fontSize = 16.sp)
@@ -1968,9 +1970,9 @@ private fun BridgeSettingsSection(
             Spacer(modifier = Modifier.height(8.dp))
 
             // Always-on remote server (e.g. the RackNerd VPS over Tailscale).
-            // When set, Garmin data / TailCue warnings / backups prefer the
-            // remote server and fall back to this PC — they keep working
-            // when the PC is off.
+            // When set, Garmin data / movies / TailCue warnings / PC widget
+            // sessions / backups prefer the remote server and fall back to
+            // this PC — they keep working when the PC is off.
             var remoteHost by remember(settings.remoteHostUrl) {
                 mutableStateOf(settings.remoteHostUrl)
             }
@@ -1999,7 +2001,7 @@ private fun BridgeSettingsSection(
             }
             if (settings.remoteHostUrl.isNotEmpty()) {
                 Text(
-                    text = "☁ Garmin, TailCue warnings and backups prefer " +
+                    text = "☁ Garmin, movies, TailCue warnings, backups and PC sessions prefer " +
                            settings.remoteHostUrl + " and fall back to this PC.",
                     fontSize = 11.sp,
                     color = Color(0xFF888888)
@@ -2010,7 +2012,7 @@ private fun BridgeSettingsSection(
             // Auto-connection status
             if (garminConfigured) {
                 Text(
-                    text = "✓ Auto-connected via Garmin settings (port 8001)",
+                    text = "✓ Auto-connected via Garmin settings (remote server first, then this PC; port 8001)",
                     fontSize = 11.sp,
                     color = Color(0xFF81C784)
                 )
