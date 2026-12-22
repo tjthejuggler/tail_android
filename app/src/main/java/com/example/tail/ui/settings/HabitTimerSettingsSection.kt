@@ -49,7 +49,7 @@ fun HabitTimerSettingsSection(viewModel: HabitViewModel, settings: AppSettings) 
     Column(modifier = Modifier.fillMaxWidth()) {
         Text("⏲ Timer end sound", fontWeight = FontWeight.Bold, fontSize = 16.sp)
         Text(
-            text = "Played when a Habit Timer countdown reaches 0, on the alarm volume. " +
+            text = "Played when a Habit Timer countdown reaches 0, on the media volume. " +
                 "\"None\" keeps it silent.",
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant

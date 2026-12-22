@@ -15,14 +15,15 @@ private const val TAG = "CountdownSound"
  * reaching zero ([com.example.tail.widget.FloatingBubbleService.finishCountdown])
  * and the preview when a sound is picked in Settings.
  *
- * One short local clip on the ALARM stream (like a kitchen timer: it follows
- * the alarm volume, not the ringer/media volume), fire-and-forget, released
- * on completion. Never throws; a failure just means silence.
+ * One short local clip on the MEDIA stream — the volume the rocker changes
+ * and the user actually sets; the alarm stream proved too quiet in practice
+ * and a file can only be made louder by distorting it. Fire-and-forget,
+ * released on completion. Never throws; a failure just means silence.
  */
 internal object CountdownFinishSound {
 
     private val attributes = AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_ALARM)
+        .setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
         .build()
 
@@ -37,7 +38,7 @@ internal object CountdownFinishSound {
         if (resId == 0) return
         try {
             val am = context.getSystemService(AudioManager::class.java)
-            if (am != null && am.getStreamVolume(AudioManager.STREAM_ALARM) == 0) return
+            if (am != null && am.getStreamVolume(AudioManager.STREAM_MUSIC) == 0) return
             val player = MediaPlayer()
             player.setAudioAttributes(attributes)
             // Open the raw resource directly: a resource in a MediaPlayer
