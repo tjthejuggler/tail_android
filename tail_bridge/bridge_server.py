@@ -52,6 +52,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Any
@@ -66,15 +67,43 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 from sources import get_all_sources, BridgeSource
+from sources import movies as _movies_module
 
 import dashboard  # read-only PC status UI (routes + activity + history log)
+import peer_sync  # laptop → server replication + ack relay (see peer_sync.py)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] bridge: %(message)s")
 logger = logging.getLogger(__name__)
 
 # ── App setup ────────────────────────────────────────────────────────────────
 
-app = FastAPI(title="Tail Bridge", version="1.0.0")
+_replicator: Optional["peer_sync.PeerReplicator"] = None
+_ack_ring: Optional[peer_sync.AckRing] = None
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    """Starts bridge → peer replication on a `full`-role bridge (the names
+    it hands to peer_sync are defined further down this module)."""
+    global _replicator
+    peer_sync.attach_loop(asyncio.get_running_loop())
+    _replicator = peer_sync.make_replicator(
+        role=dashboard.ROLE, peer_url=dashboard.PEER_BRIDGE_URL, token=API_KEY,
+        source_name=dashboard.DEVICE_NAME,
+        events_path=PC_WIDGET_EVENTS_PATH,
+        movie_cache_path=Path(_movies_module.CACHE_FILE),
+        on_acks=_apply_relayed_acks,
+    )
+    if _replicator is not None:
+        _replicator.start()
+    try:
+        yield
+    finally:
+        if _replicator is not None:
+            _replicator.stop()
+
+
+app = FastAPI(title="Tail Bridge", version="1.0.0", lifespan=_lifespan)
 
 # Allow CORS for local network access
 app.add_middleware(
@@ -626,6 +655,50 @@ def _pc_widget_write(path: Path, payload: dict) -> None:
         json.dump(payload, f, indent=2)
         f.write("\n")
     tmp.replace(path)
+    _replication_kick()
+
+
+def _replication_kick() -> None:
+    """A store the peer mirrors just changed — push it now (full role only;
+    on the remote role there is no replicator and this is a no-op)."""
+    if _replicator is not None:
+        _replicator.kick()
+
+
+def _pc_widget_apply_acks(acked: set, via: str) -> int:
+    """Drop acked ids from the queue file. Returns how many were removed.
+
+    Shared by the phone's own ack POST and the relayed acks the replicator
+    pulls from the remote bridge — one pruning path, one history update.
+    Ids that are not queued (a re-ack, or the whole ack ring re-pulled after
+    a restart) change nothing and are not logged.
+    """
+    events = _pc_widget_read(PC_WIDGET_EVENTS_PATH).get("events")
+    events = [e for e in events if isinstance(e, dict)] if isinstance(events, list) else []
+    remaining = [e for e in events if e.get("id") not in acked]
+    removed_ids = {e.get("id") for e in events if e.get("id") in acked}
+    if not removed_ids:
+        return 0
+    _pc_widget_write(PC_WIDGET_EVENTS_PATH, {
+        "version": 1,
+        "updated_at": datetime.now().isoformat(timespec="seconds"),
+        "events": remaining,
+    })
+    dashboard.widget_history_mark_acked(removed_ids)
+    dashboard.note("phone", "events_acked",
+                   f"Phone applied {len(removed_ids)} event(s){via}; "
+                   f"{len(remaining)} still queued")
+    return len(removed_ids)
+
+
+def _apply_relayed_acks(ids) -> None:
+    """Acks the phone left on the remote bridge (peer_sync ack long-poll):
+    prune them here too, so the queue and the dashboard's pending state
+    converge without the phone having to reach this laptop."""
+    removed = _pc_widget_apply_acks({i for i in ids if isinstance(i, str)},
+                                    " (via remote bridge)")
+    if removed:
+        logger.info(f"pc_widget relayed acks: pruned {removed} event(s) from the local queue")
 
 
 @app.get("/api/v1/pc_widget/config", tags=["pc_widget"])
@@ -1003,8 +1076,10 @@ async def pc_widget_add_event(payload: Dict[str, Any], api_key: str = Security(v
 @app.get("/api/v1/pc_widget/events", tags=["pc_widget"])
 def pc_widget_get_events(api_key: str = Security(verify_key)):
     """Phone pulls every event not yet acked (acks prune, so this is the queue)."""
-    return {"version": 1, "events": _pc_widget_pending_events(),
-            "count": len(_pc_widget_pending_events())}
+    # One read for both fields: a second read could race an ack/relay prune
+    # and report a count that disagrees with the list.
+    events = _pc_widget_pending_events()
+    return {"version": 1, "events": events, "count": len(events)}
 
 
 @app.get("/api/v1/pc_widget/events/wait", tags=["pc_widget"])
@@ -1033,27 +1108,41 @@ async def pc_widget_wait_events(timeout: int = 50, api_key: str = Security(verif
 
 @app.post("/api/v1/pc_widget/acks", tags=["pc_widget"])
 def pc_widget_acks(payload: Dict[str, Any], api_key: str = Security(verify_key)):
-    """Phone confirms applied events; the bridge removes them from the queue."""
+    """Phone confirms applied events; the bridge removes them from the queue.
+
+    On the remote bridge the ids also enter the ack ring, which the laptop
+    drains (peer_sync) so its own queue prunes even though the phone acked
+    the server — and so a later replicated snapshot never re-serves them."""
     processed = payload.get("processed")
     if not isinstance(processed, list):
         raise HTTPException(status_code=400, detail="body must contain a 'processed' list")
     acked = {p for p in processed if isinstance(p, str)}
-    events = _pc_widget_read(PC_WIDGET_EVENTS_PATH).get("events")
-    events = [e for e in events if isinstance(e, dict)] if isinstance(events, list) else []
-    remaining = [e for e in events if e.get("id") not in acked]
-    if len(remaining) != len(events):
-        _pc_widget_write(PC_WIDGET_EVENTS_PATH, {
-            "version": 1,
-            "updated_at": datetime.now().isoformat(timespec="seconds"),
-            "events": remaining,
-        })
-    logger.info(f"pc_widget acks: {len(acked)} ids, {len(remaining)} still queued")
-    if acked:
-        dashboard.widget_history_mark_acked(acked)
-        dashboard.note("phone", "events_acked",
-                       f"Phone applied {len(acked)} event(s); "
-                       f"{len(remaining)} still queued")
-    return {"ok": True, "remaining": len(remaining)}
+    _pc_widget_apply_acks(acked, "")
+    remaining = len(_pc_widget_pending_events())
+    logger.info(f"pc_widget acks: {len(acked)} ids, {remaining} still queued")
+    if _ack_ring is not None:
+        peer_sync.record_acks(_ack_ring, acked)
+    return {"ok": True, "remaining": remaining}
+
+
+# ── Bridge → bridge replication (laptop → remote server) ─────────────────────
+# On the remote role this mounts the ingest route (replicated movie cache +
+# PC-widget queue) and the ack-relay long-poll the laptop drains. On the
+# full role the routes exist too but the ingest refuses (403) — replication
+# is strictly laptop → server. See peer_sync.py for the protocol.
+
+_ack_ring = peer_sync.install(
+    app,
+    verify_key=verify_key,
+    role=dashboard.ROLE,
+    events_path=PC_WIDGET_EVENTS_PATH,
+    write_events=lambda events, updated_at: _pc_widget_write(PC_WIDGET_EVENTS_PATH, {
+        "version": 1, "updated_at": updated_at, "events": events,
+    }),
+    movie_cache_path=Path(_movies_module.CACHE_FILE),
+    on_new_events=lambda: PC_WIDGET_EVENT_SIGNAL.set(),
+    note=dashboard.note,
+)
 
 
 # ── Paperclip timeline (paperclip_journals share ingest) ──────────────────────

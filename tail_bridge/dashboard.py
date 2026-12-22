@@ -147,6 +147,8 @@ PEER_BRIDGE_URL = os.environ.get("PEER_BRIDGE_URL", "").rstrip("/")
 # User-Agent the peer probe sends. Also the discriminator the activity
 # middleware uses so peer probes are never misclassified as "phone".
 PEER_PROBE_UA = "tail-bridge-peer-probe"
+# UA family shared with peer_sync's replication traffic (same classification).
+PEER_UA_PREFIX = "tail-bridge-peer-"
 
 # How long after its last contact each device still counts as "connected".
 # Phone: TailCueSyncWorker polls every 15 min (+ bubble long-poll) → 45 min.
@@ -195,10 +197,11 @@ def _actor_of(client: str, path: str, user_agent: str = "") -> str:
     pc → loopback callers (bubble widget / local tools); phone → the Android
     app (LAN / Tailscale).
     """
-    if (path == "/" or path.startswith("/dashboard")
-            or path.startswith("/api/v1/dashboard") or path == "/favicon.ico"):
+    if path == "/" or path.startswith("/dashboard") \
+            or path.startswith("/api/v1/dashboard") or path == "/favicon.ico":
         return "dashboard"
-    if PEER_PROBE_UA in user_agent:
+    if user_agent.startswith(PEER_UA_PREFIX):
+        # health probe OR replication traffic (peer_sync) — never "phone"
         return "peer_bridge"
     if path.startswith("/api/v1/tailcue/"):
         return "tailcue"

@@ -61,22 +61,65 @@ The bridge runs in one of two roles, selected by `TAIL_BRIDGE_ROLE`:
 
 | Role | Where | Sources | Purpose |
 |------|-------|---------|---------|
-| `full` (default) | laptop | movies, garmin, tailcue | Everything, including laptop-local features (movie watching, PC bubble widget) |
-| `remote` | RackNerd VPS (`tailcue-1`, `100.64.91.104`) | garmin, tailcue | Always-on, device-independent work: daily Garmin import, TailCue cue delivery, phone backups |
+| `full` (default) | laptop | movies, garmin, tailcue | Everything, including the ORIGIN of PC-local data (movie watching, PC bubble widget) |
+| `remote` | RackNerd VPS (`tailcue-1`, `100.64.91.104`) | movies (replica), garmin, tailcue | Always-on, device-independent work: daily Garmin import, TailCue cue delivery, phone backups, and the replica of the laptop's PC-local data |
 
-The `remote` role deliberately **omits the movies source** — movie data only
-exists on the laptop. Everything else is duplicated so the phone keeps working
-when the laptop is off.
+Data that originates on the laptop does not exist on the VPS by itself, so
+the laptop bridge **replicates** it there (next section) and both roles
+register every source. The result is one rule for the Android app, which
+stores the VPS as its optional **Remote server URL** (`remoteHostUrl`,
+Settings → Bridge): *try the VPS first, fall back to the laptop* for every
+read path —
 
-The Android app stores an optional **Remote server URL** (`remoteHostUrl`,
-Settings → Bridge). When set, the device-independent paths try the VPS first
-and fall back to the laptop:
-
-* `GarminSyncWorker` → VPS garmin proxy (`:8000`) first, then the configured proxy
-* `TailCueSyncWorker` / `TailCueFeedback` → VPS bridge (`:8001`) first
+* Garmin 7-day sync (on resume) → VPS garmin proxy (`:8000`) first, then the configured proxy
+* Movies (cache sync, suggestion, durations), TailCue (`TailCueSyncWorker` / `TailCueFeedback`), paperclip shares → VPS bridge (`:8001`) first
+* PC bubble-widget event queue (`PcEventQueueProcessor`, bubble long-poll) → VPS bridge first
 * `BridgeBackupManager` → VPS bridge first, then saved/Garmin-derived/LAN URLs
+* Hoot's bridge config (`v2/bridge_config`) → VPS bridge first
 
-Movies and the PC bubble widget always use the laptop bridge.
+The laptop is tried **first** only where it is the better source: the
+whole-archive Garmin syncs ("Fetch Entire Backlog", "Test Connection" — its
+cache holds years where the VPS keeps a rolling window) and the
+`garmin_refresh` signal it queues itself. In both cases the VPS is the
+fallback. Commands that are inherently FOR the laptop (PC-widget config
+pushes, assist actions, restic) keep using the laptop bridge alone.
+
+### Laptop → server replication (`peer_sync.py`)
+
+```
+laptop bridge ──POST /api/v1/peer/replicate──▶  server bridge
+               (one full snapshot per store, on every change)
+
+laptop bridge ◀──GET  /api/v1/peer/acks────────  server bridge
+               (long-poll: event ids the phone acked ON THE SERVER)
+```
+
+| Store on the laptop | Served on the VPS by |
+|---------------------|----------------------|
+| `~/.config/tail_bridge/pc_habit_events.json` | `GET /api/v1/pc_widget/events[/wait]` |
+| `movie_cache.json` | `/api/v1/movies/*` |
+
+* Only a `full`-role bridge with `PEER_BRIDGE_URL` set runs the replicator
+  (two daemon threads started from the app lifespan). It fingerprints each
+  store (mtime, size) every 2 s and POSTs a snapshot whenever one changed —
+  plus an immediate push from the PC-widget write paths. A failed push is
+  retried on the next tick until the server acknowledges it.
+* Snapshots **replace** the server copy, so in-place edits and deletions of
+  still-pending widget events propagate exactly. A `movie_cache` snapshot
+  older than the stored one (`metadata.last_updated`) is refused.
+* The ingest route answers **403 unless the receiving role is `remote`** —
+  replication is strictly laptop → server and can never ping-pong.
+* Acks: the phone acks only the bridge it drained from. The server keeps a
+  bounded, persisted ack ring (`pc_habit_acks.json`, 2000 ids); it filters
+  those ids out of every incoming snapshot (an applied event can never be
+  re-served just because the laptop was off when it was acked) and relays
+  them to the laptop over the long-poll above, which prunes its own queue
+  and history — so both bridges converge without the phone reaching the
+  laptop.
+* The phone keeps its own applied-id ring (`PcEventDedupStore`), so a
+  re-delivered event is re-acked rather than applied twice.
+* On the server, `/api/v1/movies/health` reports `replicated_at` /
+  `replicated_from`; before the first snapshot it reports `no_data`.
 
 ### VPS deployment (systemd)
 
@@ -90,6 +133,23 @@ Bind uvicorn **directly to the Tailscale IP** — `tailscale serve` routes by
 `Host` header, so raw-IP requests to a served port return `404 page not found`.
 Garmin OAuth tokens live in `~/.garminconnect/garmin_tokens.json` on the VPS
 (copied from the laptop); `fetch_data.py` is token-based and never logs in.
+
+Set `TZ=Asia/Kuala_Lumpur` in both `.env` files (`/srv/tail_bridge/.env`,
+`/srv/garmin_proxy/.env`): `fetch_data.py` works with `date.today()` in local
+time, and the VPS clock is UTC — without it "today" lags 8 h behind the
+laptop and the newest day is missing every morning.
+
+Deploy = copy the changed files next to `venv/`, then
+`systemctl restart tail-bridge-vps garmin-proxy-vps`. Keep the two bridges on
+the same code: the laptop and the VPS run the same `bridge_server.py`.
+
+A bridge restart takes up to ~50 s rather than ~1 s: uvicorn's graceful
+shutdown waits for in-flight long-polls (the phone's 45 s
+`pc_widget/events/wait`, the laptop's 50 s `peer/acks`) before the old
+process exits, and the new one starts only then. Clients fail over meanwhile
+(the phone to the laptop, the replicator retries). `--timeout-graceful-shutdown
+5` on the uvicorn command line bounds it (both venvs' uvicorn support it); not
+enabled.
 
 ### Laptop: only `tail-supervisor.service` may own port 8001
 
@@ -227,7 +287,10 @@ All endpoints require the `X-App-Auth` header (except `/health`).
 | GET/POST | `/api/v1/pc_widget/config` | PC bubble widget habit squares (phone pushes) |
 | POST | `/api/v1/pc_widget/event` | Queue one PC habit event (bridge assigns ID) |
 | GET | `/api/v1/pc_widget/events` | PC habit events not yet acked by the phone |
-| POST | `/api/v1/pc_widget/acks` | Phone acks; the bridge prunes acked events |
+| GET | `/api/v1/pc_widget/events/wait?timeout=50` | Long-poll variant: returns at once, or holds the request until an event is queued |
+| POST | `/api/v1/pc_widget/acks` | Phone acks; the bridge prunes acked events (and, on `remote`, records them for the laptop) |
+| POST | `/api/v1/peer/replicate` | Bridge → bridge: ingest one replicated store snapshot (`remote` role only, else 403). Gzip body accepted |
+| GET | `/api/v1/peer/acks?after=0&wait=50` | Bridge → bridge: event ids acked on this bridge since `after` (long-poll) |
 | GET | `/api/v1/chess_analysis/status` | Tail-owned Stockfish analysis status |
 | POST | `/api/v1/chess_analysis/analyze` | Analyse a PGN → per-side blunder/ACPL stats |
 
@@ -324,6 +387,7 @@ Done. The server auto-generates `/api/v1/my_thing/latest`, `/recent`, `/health`.
 | `movie_name_cleaner.py` | Reusable filename → clean title parser |
 | `movie_watcher.py` | KDE Activity DB poller daemon |
 | `bridge_server.py` | Unified FastAPI server |
+| `peer_sync.py` | Laptop → server replication (snapshot push, ingest route) + ack ring / ack relay long-poll |
 | `dashboard.py` | Read-only dashboard: snapshot endpoint, activity middleware, history log |
 | `static/dashboard.html` | Single-file dashboard UI (dark theme, vanilla JS) |
 | `sources/base.py` | BridgeSource abstract interface |
@@ -345,10 +409,10 @@ enable the bridge toggle in Settings and it connects automatically.
 |----------|---------|-------------|
 | `ANDROID_PROXY_KEY` | (required) | Shared secret for X-App-Auth (same as Garmin proxy) |
 | `TAIL_BRIDGE_PORT` | `8001` | Server port |
-| `TAIL_BRIDGE_ROLE` | `full` | `full` = laptop (all sources); `remote` = VPS (no movies) |
+| `TAIL_BRIDGE_ROLE` | `full` | `full` = laptop (all sources, pushes replicas to `PEER_BRIDGE_URL`); `remote` = VPS (serves the replicated movies/PC-widget queue, accepts replicas) |
 | `TAIL_BRIDGE_DEVICE_NAME` | `laptop` / `server` | Shown in `/health` and the dashboard header |
 | `TAILCUE_APP_URL` | (empty) | TailCue webapp URL → renders the **Open TailCue ↗** header link |
-| `PEER_BRIDGE_URL` | (empty) | Other bridge's base URL → adds a peer-bridge row to the devices panel |
+| `PEER_BRIDGE_URL` | (empty) | Other bridge's base URL → adds a peer-bridge row to the devices panel; on the `full` role it is also the replication target |
 | `KDE_ACTIVITY_DB` | `~/.local/share/.../database` | KDE Activity SQLite path |
 | `MOVIE_POLL_INTERVAL` | `60` | Watcher poll interval (seconds) |
 | `MOVIE_CACHE_FILE` | `./movie_cache.json` | Cache output path |
@@ -371,3 +435,27 @@ phone-local Garmin cache fresh even when the app is closed; scheduled from
 are now logged (never silent), and the bridge's `/api/v1/garmin/health` now
 reports `status: "stale"` + `stale_days` when the cache's newest day is >1 day
 old, so the dashboard flags a dead fetch pipeline in red instead of "ok".
+
+## 2026-12-22 — Data only arrived with the laptop on: root cause & fix
+
+Symptom: Garmin data, movies and PC bubble-widget sessions reached the phone
+only while the laptop was on, although the VPS runs the whole stack.
+
+Root causes (all phone-side or deployment, the pipelines were healthy):
+
+1. The on-resume Garmin sync dialled **only** the laptop proxy. It had
+   replaced the 2 h `GarminSyncWorker` (retired 2026-11-25 for battery), which
+   was the one remote-first Garmin path — so no Garmin request reached the
+   VPS proxy at all. `fetchCurrentMonthData` also swallows errors and returns
+   an empty map, so the status still said "Last sync".
+2. The VPS bridge ran **stale code** (Oct 20) without gzip body decoding, so
+   every phone backup POST since the 2026-11-19 gzip build returned 400.
+3. The VPS ran in **UTC** while `fetch_data.py` uses local dates: no "today"
+   row between 00:00 and 08:00 local.
+4. Movies and the PC-widget queue were **laptop-only by design** — no replica
+   existed on the VPS.
+
+Fix: `peer_sync.py` (laptop → server replication + ack relay, see above),
+movies registered on the `remote` role, `TZ=Asia/Kuala_Lumpur` in the VPS
+`.env` files, and every phone read path made remote-first
+(`core-data/.../data/bridge/BridgeEndpoints.kt` holds the candidate lists).

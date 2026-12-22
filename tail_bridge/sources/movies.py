@@ -3,6 +3,11 @@ Movie data source for the Tail Bridge.
 
 Reads from movie_cache.json (maintained by movie_watcher.py) and exposes
 the latest / recent movies through the BridgeSource interface.
+
+On the laptop (`full` role) the watcher writes that file directly. On the
+`remote` role it is the replica the laptop bridge pushes there
+(peer_sync.py); until the first snapshot arrives the source reports
+`no_data`.
 """
 
 from __future__ import annotations
@@ -65,6 +70,10 @@ class MovieSource(BridgeSource):
             "status": "ok" if movies else "no_data",
             "total_entries": len(movies),
             "last_updated": meta.get("last_updated", ""),
+            # Set by the replication ingest on the remote bridge; empty on
+            # the laptop, where the watcher writes this file directly.
+            "replicated_at": meta.get("replicated_at", ""),
+            "replicated_from": meta.get("replicated_from", ""),
             "cache_file": CACHE_FILE,
             "cache_exists": os.path.exists(CACHE_FILE),
         }
