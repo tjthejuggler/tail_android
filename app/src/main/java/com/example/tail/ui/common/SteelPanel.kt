@@ -635,22 +635,27 @@ internal fun Modifier.ghostGlassSquares(
                     // by a fraction of a pixel, so the flat top rows showed
                     // off-screen slivers ONLY on the right edge.)
                     //
-                    // EDGE-CORNER FIX (2026-11-26): the cutoffs MUST use the
-                    // row's WIDEST boundary scale, not its mid-depth. Each tile
-                    // is a trapezoid whose top and bottom edges are projected
-                    // with sTop / sBot separately; the edge nearer the screen
-                    // rim is wider than the mid-depth estimate. Sizing the
-                    // range on `depth` therefore stopped one virtual column too
-                    // early, and that column's near-edge CORNER — an angled
-                    // sliver poking in from the side — was left undrawn: the
-                    // four "missing grid square" holes at the left/right edges
-                    // above and below the horizon. Using max(sTop, sBot) keeps
-                    // every tile whose widest edge still touches the panel.
-                    val sWide = maxOf(sTop, sBot)
+                    // EDGE-CORNER FIX (2026-12-23): the cutoffs MUST use the
+                    // row's NARROWEST boundary scale. The projection scales
+                    // the lattice about the screen centre, so the row's
+                    // DEEPER edge (nearer the horizon) is narrower and packs
+                    // MORE columns across the screen than its rim edge: a
+                    // virtual column can be entirely off-screen at the rim
+                    // edge yet have its deeper-edge CORNER — an angled wedge
+                    // — poking in from the side. Every earlier pass sized the
+                    // range on a WIDER scale (mid-depth, then max(sTop, sBot)
+                    // on 2026-11-26, the wrong direction), stopping one to
+                    // six columns too early and leaving exactly those corner
+                    // wedges undrawn: the "missing grid square" holes at the
+                    // left/right edges of the first angled rows under the top
+                    // chrome and on the pit floor. min(sTop, sBot) enumerates
+                    // every tile either edge can bring on-screen; the
+                    // per-tile test below culls the ones that never show up.
+                    val sNarrow = minOf(sTop, sBot)
                     var cFirst = 0
-                    while (colLineX(cFirst, sWide) > 0f) cFirst--
+                    while (colLineX(cFirst, sNarrow) > 0f) cFirst--
                     var cLast = GRID_COLUMNS - 1
-                    while (colLineX(cLast + 1, sWide) < size.width) cLast++
+                    while (colLineX(cLast + 1, sNarrow) < size.width) cLast++
                     // Shimmer u comes STRAIGHT from the direction's formula
                     // with the raw (possibly negative / ≥ GRID_COLUMNS)
                     // column index — the formulas extrapolate linearly (or
