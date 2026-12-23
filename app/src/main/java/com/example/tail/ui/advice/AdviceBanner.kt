@@ -45,7 +45,9 @@ import com.example.tail.ui.grid.ShimmerDirection
 
 /**
  * A thin banner that shows a random piece of advice.
- * Swipe left → previous advice, swipe right → next random advice.
+ * Swipe right → previous advice, swipe left → next random advice.
+ * The swipe/touch region is at least ~4 text lines tall regardless of how
+ * short the advice text is; the visible box still hugs the text.
  * Tap → opens a note dialog to write thoughts about this advice.
  * Hidden when no advice exists.
  *
@@ -91,6 +93,8 @@ internal fun AdviceBanner(
 
     // 5 lines × 16sp lineHeight ≈ 80dp content + 12dp vertical padding = ~92dp max
     val maxBannerHeight = 92.dp
+    // 4 lines × 16sp lineHeight — the smallest the swipe region may be.
+    val minTouchHeight = 64.dp
 
     AnimatedContent(
         targetState = advice.id to advice.text,
@@ -108,12 +112,19 @@ internal fun AdviceBanner(
         var dragTotal by remember { mutableFloatStateOf(0f) }
         var dragged by remember { mutableStateOf(false) }
 
+        // ── Touch target ──────────────────────────────────────────────────────
+        // The swipeable region is this outer box. It is never shorter than
+        // about four text lines (4 × 16sp lineHeight) so short quotes stay
+        // easy to swipe; the visible box (inner) still hugs its text.
         Box(
             modifier = modifier
                 .fillMaxWidth()
-                .heightIn(max = maxBannerHeight)
+                .heightIn(min = minTouchHeight)
                 .pointerInput(Unit) {
                     detectHorizontalDragGestures(
+                        // Clear the "just swiped" latch when a new gesture
+                        // starts, so a tap after a swipe still opens the notes.
+                        onDragStart = { dragged = false },
                         onDragEnd = {
                             if (dragTotal > 80f) {
                                 // Swiped right → previous
@@ -132,38 +143,46 @@ internal fun AdviceBanner(
                     ) { _, dragAmount ->
                         dragTotal += dragAmount
                     }
-                }
-                .clickable {
-                    // Only open note dialog if we didn't just finish a swipe
-                    if (!dragged) {
-                        noteDialogAdvice = advice
-                    }
-                    dragged = false
-                }
-                .padding(horizontal = 10.dp, vertical = 4.dp)
-                .verticalScroll(rememberScrollState()),
+                },
             contentAlignment = Alignment.Center
         ) {
-            // Frosted-glass backdrop (same treatment as the screen-name
-            // chips): static faint ghost-lattice copy, blurred, with a light
-            // white fog — replaces the old live ghost-square highlighting.
-            FrostGlassLayer(
-                blurRadius = 8.dp,
-                fogAlpha = 0.15f,
-                fogShape = RoundedCornerShape(10.dp),
-                borderWidth = 0.75.dp
-            )
-            Text(
-                text = "$text".toMarkdownAnnotatedString(),
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontSize = 12.sp,
-                    fontStyle = FontStyle.Italic,
-                    lineHeight = 16.sp
-                ),
-                color = Color(0xFFD0D0D0),
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth()
-            )
+            // ── Visible box (hugs short text) ────────────────────────────────
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = maxBannerHeight)
+                    .clickable {
+                        // Only open note dialog if we didn't just finish a swipe
+                        if (!dragged) {
+                            noteDialogAdvice = advice
+                        }
+                        dragged = false
+                    }
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .verticalScroll(rememberScrollState()),
+                contentAlignment = Alignment.Center
+            ) {
+                // Frosted-glass backdrop (same treatment as the screen-name
+                // chips): static faint ghost-lattice copy, blurred, with a light
+                // white fog — replaces the old live ghost-square highlighting.
+                FrostGlassLayer(
+                    blurRadius = 8.dp,
+                    fogAlpha = 0.15f,
+                    fogShape = RoundedCornerShape(10.dp),
+                    borderWidth = 0.75.dp
+                )
+                Text(
+                    text = "$text".toMarkdownAnnotatedString(),
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 12.sp,
+                        fontStyle = FontStyle.Italic,
+                        lineHeight = 16.sp
+                    ),
+                    color = Color(0xFFD0D0D0),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
     }
 

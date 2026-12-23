@@ -1,6 +1,11 @@
 # Tail — Habit Tracker Android App
 
-**Last updated:** 2026-12-22T23:33Z
+**Last updated:** 2026-12-23T00:05Z
+
+## 2026-12-23T00:05Z — Advice banner: a short quote is as easy to swipe as a long one, and swiping back never dead-ends
+- **Swipe target.** In [`AdviceBanner.kt`](app/src/main/java/com/example/tail/ui/advice/AdviceBanner.kt) the swipeable region is now an outer box that is never shorter than 64 dp (four 16 sp lines), however short the quote is; the visible pill (inner box) still hugs its text and keeps the tap, the scroll and the frost glass. The "just swiped" latch is cleared when a new gesture starts, so a tap after a swipe still opens the note dialog. Swipe right → previous, swipe left → next random — the gesture code already did that; the KDoc said the opposite and now matches it.
+- **Never a dead end.** In [`AdviceViewModel.kt`](app/src/main/java/com/example/tail/ui/advice/AdviceViewModel.kt) the two steps are pure functions, `stepAdvice` / `stepBackAdvice`, taking the random draw as a parameter. Swiping back still returns along the remembered history first; once the history is used up (fresh entry, or swiped back to the start) it jumps to a different item instead of doing nothing. The history is capped at 500 entries.
+- **Verified.** New [`AdviceNavigationTest`](app/src/test/java/com/example/tail/AdviceNavigationTest.kt), 6 tests green (a step back with no history still moves; 50 alternating swipes never dead-end; history is walked back in order; a forward step remembers where it came from; the cap; a single-item or empty list is unchanged). `installDebug` on the phone. The swipes themselves were not driven on the device by the agent.
 
 ## 2026-12-22T23:33Z — Background lattice: the angled corner wedges at the left/right screen edges are no longer missing — the column range was sized on the row's WIDEST edge and had to use its narrowest
 - **The symptom.** On a few angled rows at the top (the first ones under the tab row) and on the pit floor, the tile beside the last drawn one was missing: where the next virtual column's corner should poke in from the side there was a black wedge, so squares that were partly on-screen lacked a corner. Long-standing — the earlier passes at it did not fix it.

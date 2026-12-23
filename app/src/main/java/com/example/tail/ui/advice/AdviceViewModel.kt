@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlin.random.Random
 
 data class AdviceUiState(
     /** All advice items. */
@@ -47,29 +48,16 @@ class AdviceViewModel(private val repo: AdviceRepository) : ViewModel() {
 
     /** Swipe right → show next random advice (not the same as current). */
     fun nextRandom() {
-        _state.update { old ->
-            if (old.items.size <= 1) return@update old
-            var newIdx: Int
-            do {
-                newIdx = (0 until old.items.size).random()
-            } while (newIdx == old.currentIndex)
-            old.copy(
-                currentIndex = newIdx,
-                history = old.history + old.currentIndex
-            )
-        }
+        _state.update { old -> stepAdvice(old, random = Random.nextFloat()) }
     }
 
-    /** Swipe left → go back to previously shown advice. */
+    /**
+     * Swipe left → go back to previously shown advice. With no history left
+     * (fresh entry, or swiped back to the start) it falls through to a
+     * random advice instead of doing nothing, so the banner never dead-ends.
+     */
     fun previous() {
-        _state.update { old ->
-            if (old.history.isEmpty()) return@update old
-            val prevIdx = old.history.last()
-            old.copy(
-                currentIndex = prevIdx,
-                history = old.history.dropLast(1)
-            )
-        }
+        _state.update { old -> stepBackAdvice(old, random = Random.nextFloat()) }
     }
 
     // ── Settings dialog operations ────────────────────────────────────────────
@@ -95,6 +83,44 @@ class AdviceViewModel(private val repo: AdviceRepository) : ViewModel() {
         val trimmed = notes.trim().ifBlank { null }
         viewModelScope.launch { repo.updateNotes(adviceId, trimmed) }
     }
+}
+
+/** Upper bound on remembered history so it can never grow without limit. */
+private const val ADVICE_HISTORY_MAX = 500
+
+/**
+ * Pure step forward for the advice banner: lands on a different item when
+ * one exists, remembering where we came from. [random] is a float in [0, 1).
+ */
+internal fun stepAdvice(state: AdviceUiState, random: Float): AdviceUiState {
+    if (state.items.size <= 1) return state
+    val newIdx = pickOtherIndex(state.items.size, state.currentIndex, random)
+    return state.copy(
+        currentIndex = newIdx,
+        history = (state.history + state.currentIndex).takeLast(ADVICE_HISTORY_MAX)
+    )
+}
+
+/**
+ * Pure step back for the advice banner: returns to the last remembered
+ * item, or — once the history is used up — jumps to a different item so
+ * both swipe directions always do something.
+ */
+internal fun stepBackAdvice(state: AdviceUiState, random: Float): AdviceUiState {
+    if (state.items.size <= 1) return state
+    val prevIdx = state.history.lastOrNull()
+        ?: return stepAdvice(state, random)
+    return state.copy(
+        currentIndex = prevIdx,
+        history = state.history.dropLast(1)
+    )
+}
+
+/** An index in [0, size) that is not [current], chosen by [random]. */
+private fun pickOtherIndex(size: Int, current: Int, random: Float): Int {
+    // "Exclude current" is just a shifted random draw over the others.
+    val offset = ((random.coerceIn(0f, 0.999999f)) * (size - 1)).toInt()
+    return if (offset >= current) offset + 1 else offset
 }
 
 class AdviceViewModelFactory(private val repo: AdviceRepository) : ViewModelProvider.Factory {
