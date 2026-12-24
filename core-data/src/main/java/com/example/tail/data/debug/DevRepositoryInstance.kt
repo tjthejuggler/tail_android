@@ -12,7 +12,8 @@ import java.util.Locale
 /**
  * The dev popup's repository as the app builds it: the laptop's bridge and
  * the server's, the items and the bridges' last answers where the app keeps
- * them, and "run jobs on the server" as the user set it (Settings → Bridge).
+ * them, and whether the server is used as the laptop's backup, as the user
+ * set it (Settings → Bridge).
  *
  * In a file of its own only so that DevRepository stays about behaviour.
  */
@@ -27,7 +28,7 @@ internal fun buildDevRepository(context: Context): DevRepository {
         installedLabel = { packageName -> installedLabel(context, packageName) },
         ignored = DevIgnoreList(prefs.ignoredApps) { prefs.ignoredApps = it },
         server = DevJobClient(context, DevHost.SERVER),
-        preferServer = { prefs.devJobsOnServer }
+        serverAsBackup = { prefs.devJobsOnServer }
     )
 }
 

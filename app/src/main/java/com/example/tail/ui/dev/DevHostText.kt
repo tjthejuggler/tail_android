@@ -40,7 +40,7 @@ internal fun devSilent(host: DevHost, reason: String?): String {
 
 /**
  * Said when something is sent and nothing answered: which machines it
- * waits for, first choice first — one, or the server and then the laptop.
+ * waits for, first choice first — one, or the laptop and then the server.
  */
 internal fun devWaiting(hosts: List<DevHost>): String {
     val who = hosts.firstOrNull()?.named() ?: DevHost.LAPTOP.named()

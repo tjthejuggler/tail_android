@@ -12,9 +12,11 @@ import kotlinx.coroutines.flow.update
  * runs on both; each has its own projects, its own job history.
  *
  * A job lives on one of them, and so does every request about it — a
- * follow-up, a cancel, an approval. New work is offered to the server
- * first when the user wants that (Settings → "Run dev jobs on the server")
- * and the laptop takes whatever the server does not take.
+ * follow-up, a cancel, an approval. New work is offered to the laptop
+ * first: it is where the user works, and it builds in a fraction of the
+ * server's time. The server takes what the laptop cannot take — it is off,
+ * or it refuses — when the user wants that (Settings → "Use the server as
+ * a backup").
  */
 enum class DevHost(val key: String) {
     LAPTOP("laptop"),
@@ -55,17 +57,17 @@ private val DevConnection.answeredAt: Long
  * to ask for what, and what each last said. Pure bookkeeping over the two
  * [DevApi]s — no request is made here.
  *
- * The server leads only where the user wants it ([preferServer]) and
- * Settings has it; nothing is lost where it is not set up, since it is
- * then not asked at all. A server that has never answered is still tried
- * first for new work: it is the one the user asked for, and the laptop is
- * tried right after it when it stays silent.
+ * The laptop leads. The server is its backup only where the user wants
+ * that ([serverAsBackup]) and Settings has it; nothing is lost where it is
+ * not set up, since it is then not asked at all. A server that has never
+ * answered is still tried, after the laptop, for new work: it is the one
+ * the user asked for.
  */
 class DevHosts(
     private val laptop: DevApi,
     private val server: DevApi?,
     private val cache: DevCache,
-    private val preferServer: () -> Boolean,
+    private val serverAsBackup: () -> Boolean,
     private val now: () -> Long
 ) {
     private val _connections = MutableStateFlow<Map<DevHost, DevConnection>>(emptyMap())
@@ -86,7 +88,8 @@ class DevHosts(
     /** The hosts new work for [project] is offered to, first choice first. */
     suspend fun submitOrder(project: String): List<DevHost> {
         val server = server ?: return listOf(DevHost.LAPTOP)
-        return devSubmitOrder(project, preferServer(), server.configured(), cache.viewOf(DevHost.SERVER))
+        return devSubmitOrder(project, cache.viewOf(DevHost.LAPTOP), server.configured(),
+                              cache.viewOf(DevHost.SERVER), serverAsBackup())
     }
 
     /** The hosts that can be asked at all: the laptop always; the server when Settings has it. */
@@ -122,36 +125,43 @@ class DevHosts(
                 if (reply.status == 401 || reply.status == 403) DevConnection.NoAccess(reply.detail, at)
                 else DevConnection.Reachable(at)
         }) }
-        _connection.value = devOverallConnection(_connections.value, preferServer())
+        _connection.value = devOverallConnection(_connections.value, serverAsBackup())
     }
 }
 
 /**
- * The hosts new work for a project is offered to, first choice first.
- * The server leads only when it is set up, the user wants it, and it has
- * not said that it does not know the project.
+ * The hosts new work for a project is offered to, first choice first: the
+ * laptop, then the server as its backup. A host is left out when what it
+ * last said about its projects rules the project out — until it has said
+ * anything, it may have it. The server is in only when it is set up and
+ * the user wants it used. The laptop is never dropped for an unknown: when
+ * neither is known to have the project, it is asked, and it says why not.
  */
 internal fun devSubmitOrder(
     project: String,
-    preferServer: Boolean,
+    laptopView: DevProjectsView?,
     serverConfigured: Boolean,
-    serverView: DevProjectsView?
-): List<DevHost> =
-    if (preferServer && serverConfigured && (serverView == null || serverView.project(project) != null)) {
-        listOf(DevHost.SERVER, DevHost.LAPTOP)
-    } else {
-        listOf(DevHost.LAPTOP)
+    serverView: DevProjectsView?,
+    serverAsBackup: Boolean
+): List<DevHost> {
+    fun mayHave(view: DevProjectsView?) = view == null || view.project(project) != null
+    val server = serverAsBackup && serverConfigured && mayHave(serverView)
+    return when {
+        server && mayHave(laptopView) -> listOf(DevHost.LAPTOP, DevHost.SERVER)
+        server -> listOf(DevHost.SERVER)          // the laptop said the project is not its own
+        else -> listOf(DevHost.LAPTOP)
     }
+}
 
 /**
  * What the phone knows right now about its way to the machines that run
- * jobs, read from what each of them last said. With the server preferred,
- * one reachable of the two is enough — work finds it; a wrong token
- * matters more than silence, since nothing goes through until Settings is
- * fixed; and when every host is silent, every reason is kept.
+ * jobs, read from what each of them last said. With the server as the
+ * backup, one reachable of the two is enough — work finds it; a wrong
+ * token matters more than silence, since nothing goes through until
+ * Settings is fixed; and when every host is silent, every reason is kept.
  */
-internal fun devOverallConnection(connections: Map<DevHost, DevConnection>, preferServer: Boolean): DevConnection {
-    val order = if (preferServer) listOf(DevHost.SERVER, DevHost.LAPTOP) else listOf(DevHost.LAPTOP)
+internal fun devOverallConnection(connections: Map<DevHost, DevConnection>, serverAsBackup: Boolean): DevConnection {
+    val order = if (serverAsBackup) listOf(DevHost.LAPTOP, DevHost.SERVER) else listOf(DevHost.LAPTOP)
     val known = order.mapNotNull { connections[it] }
     val at = known.maxOfOrNull { it.answeredAt } ?: 0L
     val silence = known.filterIsInstance<DevConnection.Unreachable>()

@@ -43,9 +43,10 @@ import java.util.concurrent.ConcurrentHashMap
  * always-on server, through [server] when the phone has one — which to ask
  * for what is [DevHosts]' to say. A job belongs to the machine that took
  * it, and everything about it — its page, a follow-up, an approval — is
- * asked for there. New work is offered to the server first while
- * [preferServer] says so and it takes it; otherwise the laptop has it, as
- * it always did. Without a [server] this is the laptop alone.
+ * asked for there. New work is offered to the laptop first, as it always
+ * was, and to the server after it while [serverAsBackup] says so: the
+ * server takes what the laptop cannot. Without a [server] this is the
+ * laptop alone.
  *
  * [now] is the clock; advance it in tests instead of waiting.
  */
@@ -61,8 +62,8 @@ class DevRepository(
     private val newId: () -> String = { UUID.randomUUID().toString() },
     /** The always-on server; null where there is none to talk to. */
     server: DevApi? = null,
-    /** Whether new work is offered to the server before the laptop. */
-    preferServer: () -> Boolean = { true }
+    /** Whether the server is the laptop's backup for new work. */
+    serverAsBackup: () -> Boolean = { true }
 ) {
     /** Bumped whenever an item starts waiting; the outbox loop wakes on a change. */
     private val kicks = MutableStateFlow(0L)
@@ -76,7 +77,7 @@ class DevRepository(
     private val outbox: Job
 
     /** The machines that run jobs: which to ask for what, and what each last said. */
-    private val hosts = DevHosts(api, server, cache, preferServer, now)
+    private val hosts = DevHosts(api, server, cache, serverAsBackup, now)
 
     /** Whether work can get through at all: some host that takes it is answering. */
     val connection: StateFlow<DevConnection> get() = hosts.connection
@@ -265,11 +266,11 @@ class DevRepository(
 
     /**
      * New work, offered to the hosts of [DevHosts.submitOrder] until one
-     * takes it. Only the last of them ends the matter: a server that is
+     * takes it. Only the last of them ends the matter: a laptop that is
      * silent, or that refuses the request (it does not know the project,
-     * say), hands on to the laptop. A refusal of the token does not — the
-     * laptop has the same one — and when every host is silent the item
-     * waits with every reason.
+     * say, or cannot run jobs), hands on to the server. A refusal of the
+     * token does not — the server has the same one — and when every host
+     * is silent the item waits with every reason.
      */
     private suspend fun submit(sent: DevItem, version: String?) {
         val order = hosts.submitOrder(sent.project)

@@ -181,9 +181,13 @@ registry: one clone per project, in `/srv/tail_dev/`, that follows a branch.
    gitignored there, so the clone stays clean.
 
 On the phone: the VPS as **Remote server URL** with the app token in Settings.
-"Run new dev jobs on the server" (on by default) offers new work to the server
-first; the laptop takes what the server does not take, and the laptop path is
-unchanged where no server is set up.
+**Use the server as a backup** (Settings → Dev side key card; on by default)
+keeps new work on the laptop, and offers it to the server when the laptop does
+not answer or refuses it — so a job still runs while the laptop is closed. The
+laptop is all there is where no server is set up. Until 2026-12-24 the switch
+was called "Run new dev jobs on the server" and sent new work to the server
+first; one left on from then now means the backup. A server's build takes
+about three and a half times the laptop's, which is why the laptop leads.
 
 A bridge restart takes up to ~50 s rather than ~1 s: uvicorn's graceful
 shutdown waits for in-flight long-polls (the phone's 45 s
@@ -495,10 +499,10 @@ other apps:
   exists; elsewhere `POST /api/v1/dev/opencode` answers `503`. The same
   modules run on the laptop and on the VPS, each with its own registry and
   its own job history, and the phone asks the machine a job is on for
-  everything about it. New work goes to the server first while the phone's
-  switch "Run new dev jobs on the server" is on and the server takes it;
-  the laptop takes whatever it does not — and is all there is, as before,
-  where no server is set up.
+  everything about it. New work goes to the laptop first; while the phone's
+  switch "Use the server as a backup" is on, the server takes what the
+  laptop cannot — it does not answer, or it refuses the request. The laptop
+  is all there is, as before, where no server is set up.
 - **Dev jobs on the server** (`dev_host.py`). The laptop is where the user
   works: its checkout is left exactly where it is, and nothing is done
   there. An always-on server has, per project, a clone nobody edits that

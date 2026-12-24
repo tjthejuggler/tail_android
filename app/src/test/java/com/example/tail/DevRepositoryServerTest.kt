@@ -15,8 +15,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * With the always-on server set up beside the laptop. New work is offered
- * to the server first; a job belongs to whichever machine took it, and
+ * With the always-on server set up beside the laptop, as its backup. New
+ * work is offered to the laptop first, and to the server when the laptop
+ * cannot take it; a job belongs to whichever machine took it, and
  * everything about it is asked for there and nowhere else; and whatever
  * the user set up keeps working when one of the two is silent.
  */
@@ -43,111 +44,112 @@ class DevRepositoryServerTest : DevRepositoryHarness() {
     // ── new work ──────────────────────────────────────────────────────────────
 
     @Test
-    fun `new work is offered to the server first, and the job is the server's`() {
+    fun `new work goes to the laptop first, and the job is the laptop's`() {
         open(withServer = true)
         val notices = recordNotices()
+        var listed = false
+        server.answer = { serverSilent }                                    // set up, but never needed
+        api.answer = { call ->
+            when (call) {
+                is Call.Submit -> DevReply.Ok(job("l1"))
+                is Call.History -> DevReply.Ok(if (listed) list(job("l1")) else "[]")
+                else -> DevReply.Unreachable("off")
+            }
+        }
+        val item = draft()
+        assertEquals(DevHost.LAPTOP, item(item.id).host)                    // nothing decided until it is sent
+        assertTrue(repo.send(item.id))
+        until("the laptop takes it") { repo.store[item.id]?.status == DevItemStatus.SENT }
+        val taken = item(item.id)
+        assertEquals(DevHost.LAPTOP, taken.host)
+        assertEquals("l1", taken.jobId)
+        until("the notice") { notices.isNotEmpty() }
+        assertEquals("Sent — the laptop has it as \"[BUG] l1\"", notices.single())
+        assertTrue(repo.jobs.value["tail"].isNullOrEmpty())                   // not listed yet: the item stays, as before
+        listed = true
+        assertTrue(runBlocking { repo.refresh("tail") })
+        assertEquals(listOf(DevHost.LAPTOP), repo.jobs.value["tail"]!!.map { it.host })
+        assertNull(repo.store[item.id])                                     // its job lists it: the item gives way
+        assertEquals(1, api.calls.count { it is Call.Submit })
+        assertTrue(server.calls.none { it is Call.Submit })                  // the backup is not asked while the laptop takes it
+        assertEquals(DevConnection.Reachable(clock), repo.connections.value[DevHost.LAPTOP])
+        assertTrue(repo.reachable(DevHost.LAPTOP))
+        assertFalse(repo.reachable(DevHost.SERVER))                          // asked for the history, and silent
+        assertEquals(listOf(DevHost.LAPTOP, DevHost.SERVER), runBlocking { repo.offeredTo("tail") })
+    }
+
+    @Test
+    fun `a silent laptop hands new work on to the server`() {
+        open(withServer = true)
+        api.answer = { laptopSilent }
         var listed = false
         server.answer = { call ->
             when (call) {
                 is Call.Submit -> DevReply.Ok(job("s1"))
-                is Call.History -> DevReply.Ok(if (listed) list(job("s1")) else "[]")
+                is Call.History -> DevReply.Ok(if (listed) list(job("s1")) else "[]")   // the server answers there too
                 else -> DevReply.Unreachable("x")
-            }
-        }
-        api.answer = { laptopSilent }
-        val item = draft()
-        assertEquals(DevHost.LAPTOP, item(item.id).host)                    // nothing decided until it is sent
-        assertTrue(repo.send(item.id))
-        until("the server takes it") { repo.store[item.id]?.status == DevItemStatus.SENT }
-        val taken = item(item.id)
-        assertEquals(DevHost.SERVER, taken.host)
-        assertEquals("s1", taken.jobId)
-        until("the notice") { notices.isNotEmpty() }
-        assertEquals("Sent — the server has it as \"[BUG] s1\"", notices.single())
-        assertTrue(repo.jobs.value["tail"].isNullOrEmpty())                   // not listed yet: the item stays, as before
-        listed = true
-        assertTrue(runBlocking { repo.refresh("tail") })
-        assertEquals(listOf(DevHost.SERVER), repo.jobs.value["tail"]!!.map { it.host })
-        assertNull(repo.store[item.id])                                     // its job lists it: the item gives way
-        assertEquals(1, server.calls.count { it is Call.Submit })
-        assertTrue(api.calls.none { it is Call.Submit })                    // never offered to the laptop as well
-        assertEquals(DevConnection.Reachable(clock), repo.connections.value[DevHost.SERVER])
-        assertTrue(repo.reachable(DevHost.SERVER))
-        assertFalse(repo.reachable(DevHost.LAPTOP))
-    }
-
-    @Test
-    fun `a silent server hands new work on to the laptop`() {
-        open(withServer = true)
-        server.answer = { serverSilent }
-        var listed = false
-        api.answer = { call ->
-            when (call) {
-                is Call.Submit -> DevReply.Ok(job("l1"))
-                is Call.History -> DevReply.Ok(if (listed) list(job("l1")) else "[]")   // the laptop answers there too
-                else -> DevReply.Unreachable("off")
             }
         }
         val item = draft()
         repo.send(item.id)
         var taken: com.example.tail.data.debug.DevItem? = null
-        until("the laptop takes it") { taken = repo.store[item.id]?.takeIf { it.status == DevItemStatus.SENT }; taken != null }
-        assertEquals(DevHost.LAPTOP, taken!!.host)
-        assertEquals("l1", taken!!.jobId)
+        until("the server takes it") { taken = repo.store[item.id]?.takeIf { it.status == DevItemStatus.SENT }; taken != null }
+        assertEquals(DevHost.SERVER, taken!!.host)
+        assertEquals("s1", taken!!.jobId)
+        assertEquals(1, api.calls.count { it is Call.Submit })                // the first to be asked
         assertEquals(1, server.calls.count { it is Call.Submit })
-        assertEquals(1, api.calls.count { it is Call.Submit })
         // work gets through: one of the two answered — whatever the listing that follows says
         assertEquals(DevConnection.Reachable(clock), repo.connection.value)
-        assertEquals(DevConnection.Unreachable("the server did not answer", clock), repo.connections.value[DevHost.SERVER])
+        assertEquals(DevConnection.Unreachable(laptopSilent.reason, clock), repo.connections.value[DevHost.LAPTOP])
         listed = true
         assertTrue(runBlocking { repo.refresh("tail") })
-        assertEquals(listOf(DevHost.LAPTOP), repo.jobs.value["tail"]!!.map { it.host })
+        assertEquals(listOf(DevHost.SERVER), repo.jobs.value["tail"]!!.map { it.host })
         assertNull(repo.store[item.id])                                     // its job lists it: the item gives way
     }
 
     @Test
-    fun `a server that will not take the request hands on to the laptop`() {
+    fun `a laptop that will not take the request hands on to the server`() {
         open(withServer = true)
-        server.answer = { DevReply.Refused(404, "unknown project: tail") }
-        api.answer = { call -> if (call is Call.Submit) DevReply.Ok(job("l1")) else DevReply.Unreachable("off") }
+        api.answer = { DevReply.Refused(404, "unknown project: tail") }
+        server.answer = { call -> if (call is Call.Submit) DevReply.Ok(job("s1")) else serverSilent }
         val item = draft()
         assertEquals(DevHost.LAPTOP, item(item.id).host)                    // nothing decided yet
         repo.send(item.id)
-        until("the laptop takes it") {
-            api.calls.any { it is Call.Submit } && repo.store[item.id]?.status == DevItemStatus.SENT
+        until("the server takes it") {
+            server.calls.any { it is Call.Submit } && repo.store[item.id]?.status == DevItemStatus.SENT
         }
-        assertEquals(DevHost.LAPTOP, item(item.id).host)                    // the laptop's list is silent: the item stays a while
-        assertEquals(DevItemStatus.SENT, item(item.id).status)
+        assertEquals(DevHost.SERVER, item(item.id).host)
+        assertEquals(DevItemStatus.SENT, item(item.id).status)               // the server's list is silent: the item stays a while
     }
 
     @Test
-    fun `a wrong token is not handed on - the laptop has the same one`() {
+    fun `a wrong token is not handed on - the server has the same one`() {
         open(withServer = true)
-        server.answer = { DevReply.Refused(401, "invalid token") }
+        api.answer = { DevReply.Refused(401, "invalid token") }
         val item = draft()
         repo.send(item.id)
-        until("the server refused it") { repo.store[item.id]?.status == DevItemStatus.REFUSED }
+        until("the laptop refused it") { repo.store[item.id]?.status == DevItemStatus.REFUSED }
         assertEquals("invalid token", item(item.id).lastError)
-        assertEquals(DevHost.SERVER, item(item.id).host)                    // said no: the server is named
-        assertTrue(api.calls.isEmpty())
+        assertEquals(DevHost.LAPTOP, item(item.id).host)                    // said no: the laptop is named
+        assertTrue(server.calls.isEmpty())
         assertEquals(DevConnection.NoAccess("invalid token", clock), repo.connection.value)
     }
 
     @Test
-    fun `with every host silent the item waits with every reason, for the server first`() {
+    fun `with every host silent the item waits with every reason, for the laptop first`() {
         open(withServer = true)
-        server.answer = { serverSilent }
         api.answer = { laptopSilent }
+        server.answer = { serverSilent }
         val item = draft()
         assertEquals(DevHost.LAPTOP, item(item.id).host)                    // nothing decided yet
         repo.send(item.id)
-        until("both were asked") { repo.store[item.id]?.lastError?.contains("laptop") == true }
+        until("both were asked") { repo.store[item.id]?.lastError?.contains("server did not answer") == true }
         val waiting = item(item.id)
         assertEquals(DevItemStatus.PENDING, waiting.status)
-        assertEquals(DevHost.SERVER, waiting.host)                           // what it waits for: the first choice
-        assertEquals("the server did not answer; " + laptopSilent.reason, waiting.lastError)
+        assertEquals(DevHost.LAPTOP, waiting.host)                           // what it waits for: the first choice
+        assertEquals(laptopSilent.reason + "; the server did not answer", waiting.lastError)
         assertEquals(
-            DevConnection.Unreachable("the server did not answer; " + laptopSilent.reason, clock),
+            DevConnection.Unreachable(laptopSilent.reason + "; the server did not answer", clock),
             repo.connection.value
         )
         assertTrue(waiting.retryAt > clock)                                  // and tried again later, not given up
@@ -169,9 +171,26 @@ class DevRepositoryServerTest : DevRepositoryHarness() {
     }
 
     @Test
+    fun `a project the laptop said it does not have goes straight to the server`() {
+        open(withServer = true)
+        assertEquals(listOf(DevHost.LAPTOP, DevHost.SERVER), runBlocking { repo.offeredTo("pack") })   // nothing said yet: the laptop first
+        val tailOnly = JSONObject().put("bridge_reason", JSONObject.NULL)
+            .put("projects", JSONArray().apply { put(project("tail", listOf(OWN_PACKAGE))) })
+            .put("candidates", JSONArray()).toString()
+        api.answer = { call -> if (call is Call.Projects) DevReply.Ok(tailOnly) else DevReply.Unreachable("off") }
+        server.answer = { call -> if (call is Call.Projects) DevReply.Ok(serverProjects()) else serverSilent }
+        assertTrue(runBlocking { repo.refreshProjects() })
+        assertEquals(listOf(DevHost.SERVER), runBlocking { repo.offeredTo("pack") })   // not the laptop's: not offered to it
+        assertEquals(listOf(DevHost.LAPTOP, DevHost.SERVER), runBlocking { repo.offeredTo("tail") })
+
+        server.configured = false
+        assertEquals(listOf(DevHost.LAPTOP), runBlocking { repo.offeredTo("pack") })  // with no server, the laptop says why not
+    }
+
+    @Test
     fun `switched off in Settings, new work goes to the laptop - a server's job is still asked of the server`() {
         open(withServer = true)
-        preferServer = false
+        serverAsBackup = false
         api.answer = { call ->
             when (call) {
                 is Call.Submit -> DevReply.Ok(job("l1"))
@@ -250,8 +269,10 @@ class DevRepositoryServerTest : DevRepositoryHarness() {
         assertEquals(listOf("s1"), server.calls.filterIsInstance<Call.Delete>().map { it.jobId })
         assertEquals(listOf("s1"), server.calls.filterIsInstance<Call.Approve>().map { it.jobId })
         assertEquals(listOf("s1"), server.calls.filterIsInstance<Call.Followup>().map { it.parentId })
-        // the laptop: asked for the project's history and its projects, as always — for nothing about this job
-        assertTrue(api.calls.all { it is Call.History || it is Call.Projects })
+        // the laptop: offered the job once and silent, then asked for the project's history and its
+        // projects — for nothing about it
+        assertEquals(1, api.calls.count { it is Call.Submit })
+        assertTrue(api.calls.all { it is Call.History || it is Call.Projects || it is Call.Submit })
     }
 
     @Test
@@ -268,7 +289,7 @@ class DevRepositoryServerTest : DevRepositoryHarness() {
             }
         }
         api.answer = { call -> if (call is Call.History) DevReply.Ok(list(job("l1"))) else DevReply.Unreachable("off") }
-        assertEquals(listOf(DevHost.SERVER, DevHost.LAPTOP), runBlocking { repo.offeredTo("tail") })   // has not said yet: tried first
+        assertEquals(listOf(DevHost.LAPTOP, DevHost.SERVER), runBlocking { repo.offeredTo("tail") })   // has not said yet: after the laptop
         assertTrue(runBlocking { repo.refresh("tail") })
         assertEquals(1, server.calls.count { it is Call.History })
         assertTrue(repo.jobs.value["tail"]!!.all { it.host == DevHost.LAPTOP })   // the only job is the laptop's

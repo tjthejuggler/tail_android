@@ -23,9 +23,10 @@ class DevHostTextTest {
     private fun at(time: Long) = DevConnection.Reachable(time)
 
     @Test
-    fun `what is waited for is named - one machine, or the server and then the laptop`() {
+    fun `what is waited for is named - one machine, or the laptop and then the server`() {
         assertEquals("Waiting for the laptop — it goes out as soon as it answers", devWaiting(listOf(DevHost.LAPTOP)))
         assertEquals("Waiting for the server — it goes out as soon as it answers", devWaiting(listOf(DevHost.SERVER)))
+        assertEquals("Waiting for the laptop or the server — it goes out as soon as one answers", devWaiting(listOf(DevHost.LAPTOP, DevHost.SERVER)))
         assertEquals("Waiting for the server or the laptop — it goes out as soon as one answers", devWaiting(listOf(DevHost.SERVER, DevHost.LAPTOP)))
         assertEquals("Waiting for the laptop — it goes out as soon as it answers", devWaiting(emptyList()))   // nothing decided: the laptop
         assertEquals("the laptop", DevHost.LAPTOP.named())

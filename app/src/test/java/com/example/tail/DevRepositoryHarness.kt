@@ -117,8 +117,8 @@ abstract class DevRepositoryHarness {
     /** The always-on server; only talked to by a repository opened `withServer`. */
     protected lateinit var server: FakeDevApi
 
-    /** Whether new work is offered to the server first (Settings → "Run new dev jobs on the server"). */
-    protected var preferServer = true
+    /** Whether the server is the laptop's backup for new work (Settings → "Use the server as a backup"). */
+    protected var serverAsBackup = true
     private lateinit var scope: CoroutineScope
     protected lateinit var repo: DevRepository
     protected val persisted = StringBuilder()
@@ -136,7 +136,7 @@ abstract class DevRepositoryHarness {
         scope.cancel()
     }
 
-    /** [withServer]: the phone has the server's bridge set up, and prefers it for new work. */
+    /** [withServer]: the phone has the server's bridge set up, as the laptop's backup for new work. */
     protected fun open(initial: List<DevItem> = emptyList(), withServer: Boolean = false) = DevRepository(
         store = DevItemStore(initial) { persisted.setLength(0); persisted.append(DevItemJson.encode(it)) },
         cache = DevCache({ "" }, {}),
@@ -146,7 +146,7 @@ abstract class DevRepositoryHarness {
         installedLabel = { if (it == OWN_PACKAGE) "1.0, installed 2026-12-22 07:30" else null },
         newId = { "id${++nextId}" },
         server = if (withServer) server else null,
-        preferServer = { preferServer }
+        serverAsBackup = { serverAsBackup }
     ).also { repo = it }
 
     /** Every snackbar line the repository announces from now on, as it is announced. */

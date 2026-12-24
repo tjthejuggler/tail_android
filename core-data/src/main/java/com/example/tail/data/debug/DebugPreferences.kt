@@ -61,9 +61,11 @@ class DebugPreferences(context: Context) {
         }
 
     /**
-     * New dev jobs go to the always-on server first, when it is set up and
-     * has the project; the laptop takes whatever it does not. Off: the
-     * laptop alone, as it always was.
+     * The always-on server is the laptop's backup for new dev jobs: when it
+     * is set up and has the project, it takes the work the laptop cannot.
+     * Off: the laptop alone, as it always was. (Until 2026-12-24 this sent
+     * new jobs to the server first; a switch left on from then now means
+     * the backup.)
      */
     var devJobsOnServer: Boolean
         get() = prefs.getBoolean(KEY_JOBS_ON_SERVER, true)

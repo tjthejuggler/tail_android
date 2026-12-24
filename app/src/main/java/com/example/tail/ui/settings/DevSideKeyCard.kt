@@ -29,8 +29,9 @@ import com.example.tail.data.debug.ForegroundApps
  * from the debug bubble — either works without the other. Below the
  * switch, the apps marked "not my app", to undo.
  *
- * Under it, where new jobs go: the always-on server first, when it is set
- * up (Remote server URL in Settings), or the laptop alone.
+ * Under it, where new jobs go: to the laptop first, with the always-on
+ * server as the backup when the laptop is not available (Remote server URL
+ * in Settings) — or the laptop alone.
  */
 @Composable
 fun DevSideKeyCard(debugPrefs: DebugPreferences, devRepo: DevRepository) {
@@ -38,7 +39,7 @@ fun DevSideKeyCard(debugPrefs: DebugPreferences, devRepo: DevRepository) {
     val snapshot by debugPrefs.snapshot.collectAsState()
     val ignored by devRepo.ignored.apps.collectAsState()
     val enabled = snapshot.devSideKeyEnabled
-    val onServer = snapshot.devJobsOnServer
+    val backup = snapshot.devJobsOnServer
 
     Column(
         modifier = Modifier.fillMaxWidth()
@@ -77,20 +78,20 @@ fun DevSideKeyCard(debugPrefs: DebugPreferences, devRepo: DevRepository) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("Run new dev jobs on the server", style = MaterialTheme.typography.bodyMedium)
+                Text("Use the server as a backup", style = MaterialTheme.typography.bodyMedium)
                 Text(
-                    if (onServer) {
-                        "On — a new job goes to the server first, when it is set up and has the " +
-                            "project; the laptop takes what it does not"
+                    if (backup) {
+                        "On — a new job goes to the laptop first; when the laptop is off or cannot " +
+                            "take it, the server has it, if it is set up and has the project"
                     } else {
-                        "Off — new jobs go to the laptop, as before"
+                        "Off — new jobs go to the laptop only"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             Switch(
-                checked = onServer,
+                checked = backup,
                 onCheckedChange = { debugPrefs.devJobsOnServer = it }
             )
         }
