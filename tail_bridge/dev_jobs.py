@@ -41,11 +41,18 @@ that was running when the bridge stopped is marked ``failed`` on the next
 start.
 
 Every job belongs to a project (dev_projects.py) — Tail, or one of the
-user's other apps — and the same rules run for all of them.
+user's other apps — and the same rules run for all of them, on a laptop and
+on an always-on server alike: the same modules, the same routes, another
+registry. Before a job starts the bridge does what the machine needs
+(dev_host.py): on a server, a clone that follows a branch is brought
+forward and the phone is attached to its adb; on a laptop, nothing. An
+approval on such a clone is landed by the bridge — the agent commits, and
+the commit is put on top of the remote's newer commits and pushed.
 
 Environment (all optional): ``DEV_PROJECTS_JSON``, ``DEV_PROJECT_ROOTS``,
-``DEV_JOBS_DIR``, ``DEV_COMMIT_TIMEOUT_SEC`` and the runner's
-``OPENCODE_BIN`` / ``DEV_AGENT`` / ``DEV_MODEL`` / ``DEV_JOB_TIMEOUT_SEC``.
+``DEV_JOBS_DIR``, ``DEV_COMMIT_TIMEOUT_SEC``, ``DEV_ADB_TARGET`` (dev_host)
+and the runner's ``OPENCODE_BIN`` / ``DEV_AGENT`` / ``DEV_MODEL`` /
+``DEV_JOB_TIMEOUT_SEC``.
 """
 
 from __future__ import annotations
@@ -58,13 +65,15 @@ from pathlib import Path
 from typing import Any, Callable, List, Optional
 
 import dev_approve
+import dev_host
 import dev_job_notify
 import dev_snapshot
 import dev_projects
 from dev_job_prompt import (APPROVAL_TYPE, Project, approve_title, build_prompt, clean_followup, clean_notes,
                             commit_prompt, followup_prompt, followup_title, job_title, restart_prompt)
 from dev_store import COMMIT_KIND, HISTORY_MAX, JobStore   # HISTORY_MAX: the /jobs route bounds its limit with it
-from dev_job_runner import (AGENT, COMMIT_RULES, MODEL, OPENCODE_BIN, TIMEOUT_SEC, Runner, run_opencode)
+from dev_job_runner import (AGENT, COMMIT_ONLY_RULES, COMMIT_RULES, MODEL, OPENCODE_BIN, TIMEOUT_SEC,
+                             Runner, run_opencode)
 from dev_worker import CANCELLED, FINISHED, QUEUED, RUNNING, Worker, now, report
 
 log = logging.getLogger(__name__)
@@ -119,7 +128,9 @@ class DevJobs:
                  commit_timeout: float = COMMIT_TIMEOUT_SEC,
                  on_finish: Optional[Callable[[dict], None]] = None,
                  snapshotter: Callable[[Path, str], Optional[dict]] = dev_snapshot.take_if_repo,
-                 reverter: Callable[[Path, str], List[str]] = dev_snapshot.revert) -> None:
+                 reverter: Callable[[Path, str], List[str]] = dev_snapshot.revert,
+                 preparer: Callable[[Project], List[str]] = dev_host.prepare,
+                 lander: Callable[[Path, str, str], dict] = dev_host.land) -> None:
         self.store = store
         self.registry = registry
         self.agent = agent
@@ -130,6 +141,8 @@ class DevJobs:
         self._runner = runner
         self._snapshotter = snapshotter
         self._reverter = reverter
+        self._preparer = preparer
+        self._lander = lander
         self._on_finish = on_finish
         self.worker = Worker(store, self._run, on_finish)
 
@@ -147,6 +160,7 @@ class DevJobs:
         if job.get("kind") == COMMIT_KIND:
             return self._run_commit(job, **kw)
         project = self._project_for(job)     # Unavailable → a clear failure, no traceback
+        self._prepare(project)               # a clone brought forward, the phone attached
         try:
             snap = self._snapshotter(project.directory, job["id"])
         except Exception as exc:  # SnapshotError, or a bug in it: either way, no agent
@@ -170,6 +184,15 @@ class DevJobs:
         return self._runner(project=project, agent=self.agent, title=job["title"], prompt=prompt_,
                             session=session, model=self.model, timeout=self.timeout,
                             binary=self.opencode, **kw)
+
+    def _prepare(self, project: Project) -> None:
+        """What the machine needs before the agent starts (dev_host.prepare).
+        It reports its own failures; a bug in it must not keep the job from
+        running either."""
+        try:
+            self._preparer(project)
+        except Exception as exc:  # noqa: BLE001 — logged, never fatal
+            log.warning("before a job on %s: preparing the machine failed: %s", project.name, exc)
 
     def unavailable_reason(self) -> Optional[str]:
         if not os.access(self.opencode, os.X_OK):
@@ -359,7 +382,7 @@ class DevJobs:
         try:
             project = self._project_for(job)
             covered = self.store.unapproved(job["project"])
-            plan = dev_approve.preview(project.directory, self._baseline(covered))
+            plan = dev_approve.preview(project.directory, self._baseline(covered), track=project.track)
         except (Unavailable, dev_approve.GitError) as exc:
             return str(exc), [], {}
         return plan["blocked"], covered, plan
@@ -436,7 +459,8 @@ class DevJobs:
         ids = [j["id"] for j in covered]
         try:
             before = dev_approve.where(project.directory)
-            plan = dev_approve.preview(project.directory, self._baseline(covered), place=before)
+            plan = dev_approve.preview(project.directory, self._baseline(covered), place=before,
+                                       track=project.track)
             if plan["blocked"]:                          # something changed since the preview
                 return {**nothing, "error": f"nothing was committed: {plan['blocked']}"}
             paths = [entry["path"] for entry in plan["files"]]
@@ -450,18 +474,26 @@ class DevJobs:
                 dev_approve.stage(project.directory, paths)
         except dev_approve.GitError as exc:
             return {**nothing, "error": f"nothing was committed: {exc}"}
-        note = str((job.get("notes") or [{}])[0].get("noteText") or "")
-        prompt_ = commit_prompt(project, covered, plan, note)
-        self.store.update(job["id"], prompt=prompt_, approves=ids)
-        outcome = self._runner(project=project, agent=self.agent, title=job["title"], prompt=prompt_,
-                               session=None, model=self.model, timeout=self.commit_timeout,
-                               binary=self.opencode, rules=COMMIT_RULES, auto=False, **kw)
+        outcome = nothing
+        if plan["pending"] or not project.track:
+            # The agent names the commit. On a clone that follows a branch it
+            # does not push — the bridge does, onto the remote as it is now
+            # (below); with nothing to stage there, it has no part at all.
+            note = str((job.get("notes") or [{}])[0].get("noteText") or "")
+            prompt_ = commit_prompt(project, covered, plan, note, pushed_by_bridge=bool(project.track))
+            self.store.update(job["id"], prompt=prompt_, approves=ids)
+            outcome = self._runner(project=project, agent=self.agent, title=job["title"], prompt=prompt_,
+                                   session=None, model=self.model, timeout=self.commit_timeout,
+                                   binary=self.opencode, auto=False,
+                                   rules=COMMIT_ONLY_RULES if project.track else COMMIT_RULES, **kw)
         try:
             after = dev_approve.verify(project.directory, before, paths)
         except dev_approve.GitError as exc:              # the run is over; say what could still be read
             after = {"sha": None, "subject": None, "new_commits": 0, "extra": [], "staged": [],
                      "pushed": None, "branch": before.get("branch"), "upstream": before.get("upstream"),
                      "unreadable": str(exc)}
+        if project.track and not after.get("unreadable"):
+            after = self._land(job, project, after, plan)
         self.store.update(job["id"], commit=after)
         failed, sha, made = outcome.get("error") or None, after["sha"], after["new_commits"]
         if after.get("unreadable"):
@@ -477,6 +509,9 @@ class DevJobs:
                                          f"({', '.join(after['extra'][:5])}) — check it on the laptop")}
         if after["pushed"] is False:                     # not on the remote, whatever the agent said
             what = f"committed {sha}, but" if made else "nothing new to commit, and"
+            if after.get("landing_error"):               # the bridge's own push, on a clone that follows a branch
+                return {**outcome, "error": f"{what} the push did not land: {after['landing_error']} "
+                                            "— Approve again to push it"}
             if failed:
                 return {**outcome, "error": f"{what} the push did not land: {failed}"}
             return {**outcome, "error": (f"{what} the push did not land: the remote does not have it — "
@@ -485,9 +520,44 @@ class DevJobs:
         # git says it landed: that is the whole job, whatever else the run did
         self.store.mark_approved(ids, {"job": job["id"], "at": now(), "sha": sha})
         reply = outcome.get("reply") or _landed(after)
+        if after.get("side"):
+            reply = _aside(after, project.track)
+        elif after.get("rebased") or project.track:
+            # git's words, not the agent's: on a clone that follows a branch the
+            # agent's part was the commit alone, and the commit may even have a
+            # new sha since the agent saw it
+            reply = _landed(after)
         if failed:
             reply += f" (The run itself ended early: {failed[:160]})"
         return {"session": outcome.get("session"), "reply": reply, "error": None}
+
+    def _land(self, job: dict, project: Project, after: dict, plan: dict) -> dict:
+        """The push of an approval on a checkout that follows a branch of its
+        remote (dev_host.land), and git's answer afterwards. The agent only
+        committed; whether the commit is on the remote is the bridge's to
+        see to. Nothing is pushed that is not the approved work — [after] is
+        returned as it is when the commit did not come out right, and the
+        caller says why."""
+        made = after["new_commits"]
+        if (plan["pending"] and not made) or (made and not plan["pending"]) or after["extra"]:
+            return after
+        try:
+            landing = self._lander(project.directory, project.track, job["id"])
+            place = dev_approve.where(project.directory)
+        except dev_host.HostError as exc:
+            return {**after, "pushed": False, "landing_error": f"the remote could not be reached: {exc}"}
+        if landing.get("error"):
+            return {**after, "pushed": False, "landing_error": landing["error"]}
+        if landing.get("side"):
+            # HEAD is the remote's branch again; the commit named is the one on
+            # the branch of its own, as it was made
+            remote = project.track.partition("/")[0]
+            return {**after, "pushed": True, "rebased": False, "side": landing["side"],
+                    "behind": landing.get("behind") or 0,
+                    "branch": landing["side"], "upstream": f"{remote}/{landing['side']}"}
+        return {**after, **dev_approve.tip(project.directory), "pushed": True,
+                "branch": place["branch"], "upstream": place["upstream"],
+                "rebased": bool(landing.get("rebased"))}
 
     # ── deleting ───────────────────────────────────────────────────────────
     # A finished job's record can be deleted from the phone, together with
@@ -573,6 +643,14 @@ class DevJobs:
         if not sha:
             return ("it ran without a git repository, or its snapshot has been dropped (only the newest "
                     "are kept) — its changes cannot be put back from here")
+        project = self.registry.get(job.get("project"))
+        if project is not None and project.track:
+            # a clone nobody edits, brought forward between jobs: the snapshot's
+            # files are older than the checkout now, and writing them back would
+            # undo the newer commits with the job's work
+            moved = dev_host.base_moved(project.directory, sha)
+            if moved:
+                return moved
         children = [c for c in self.store.children(job["id"])]
         if children:
             return (f"its {len(children)} follow-up(s) were made on top of it and would be undone too — "
@@ -608,10 +686,20 @@ def _landed(commit: dict) -> str:
     """What a commit job did, in one line, for when the agent's own reply is
     missing: git's answer in words."""
     where_ = (f"pushed to {commit['upstream']}" if commit.get("pushed")
-              else "it stays on this laptop (the repository has no remote)")
+              else "it stays on this machine (the repository has no remote)")
     if commit.get("new_commits"):
         return f"Committed {commit['sha']}: {commit['subject']}. {where_}."
     return f"Nothing new to commit. {where_}."
+
+
+def _aside(commit: dict, track: str) -> str:
+    """An approval whose commit went to a branch of its own, because the
+    branch it was made for ([track]) had moved onto lines it touches."""
+    branch = track.partition("/")[2] or track
+    return (f"Committed {commit['sha']}: {commit['subject']}. {branch} had moved on — {commit['behind']} "
+            f"newer commit{'s' if commit['behind'] != 1 else ''} touching the same lines — so it could "
+            f"not go on top of it cleanly and was pushed to the branch {commit['side']} instead. "
+            "Nothing is lost: merge that branch by hand.")
 
 
 # The bridge's instances. Nothing runs until start() is called from the app's

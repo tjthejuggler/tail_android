@@ -168,6 +168,14 @@ COMMIT_RULES = [
     {"action": "shell", "resource": "git push * -d *", "effect": "deny"},
 ]
 
+# The rules of a commit run where the bridge pushes — a checkout that follows
+# a branch of its remote (dev_host.land), where landing the commit may mean
+# putting it on top of newer ones first. The same list with the one push
+# allowed taken out: the first rule denies everything, so `git push` is then
+# refused there like any other command the rules do not allow.
+COMMIT_ONLY_RULES = [rule for rule in COMMIT_RULES
+                     if not (rule["action"] == "shell" and rule["resource"] == "git push*")]
+
 def run_config(agent: str = AGENT, rules: Optional[list] = None) -> str:
     """The run's permission rules as ``OPENCODE_CONFIG_CONTENT``.
 

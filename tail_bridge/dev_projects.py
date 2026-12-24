@@ -203,7 +203,8 @@ class Registry:
     def _save(self) -> None:
         if self.path is None:
             return
-        data = {name: {"dir": str(p.directory), "done": p.done, "packages": list(p.packages)}
+        data = {name: {"dir": str(p.directory), "done": p.done, "packages": list(p.packages),
+                       **({"track": p.track} if p.track else {})}
                 for name, p in self.projects.items()}
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -257,6 +258,7 @@ class Registry:
                 # snapshot, and the agent is told (dev_jobs.NO_GIT)
                 projects.append({"name": name, "directory": str(p.directory),
                                  "packages": list(p.packages),
+                                 "track": p.track,
                                  "application_ids": application_ids(p.directory)
                                  if p.directory.is_dir() else [],
                                  "git": (p.directory / ".git").exists() if p.directory.is_dir() else False,

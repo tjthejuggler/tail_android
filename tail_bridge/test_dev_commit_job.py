@@ -405,6 +405,191 @@ class ApproveTest(ApproveBase):
         self.assertEqual(self.jobs.status(first["id"])["approved"]["job"], created["id"])
         self.assertNotIn("approved", self.jobs.status(later["id"]))
 
+    def test_a_machine_that_cannot_be_prepared_does_not_stop_the_job(self):
+        """dev_host.prepare has its own part around a job (forward the clone,
+        attach the phone); nothing it does may keep the job from starting."""
+        calls = []
+
+        def broken(project):
+            calls.append(project.name)
+            raise OSError("adb: boom")
+        self.jobs._preparer = broken
+        job = self._job()
+        self.assertEqual((job["state"], calls), (DONE, ["tail"]))
+        self.assertTrue((self.repo / "fix.txt").exists())
+
+
+TRACK = "origin/main"
+
+
+class TrackedBase(ApproveBase):
+    """The same on a server. There the checkout is a clone nobody works in,
+    which follows a branch of its remote (the registry's ``track``), and
+    "the laptop" is a second clone pushing to the same remote. No phone is
+    attached: ``DEV_ADB_TARGET`` is not set."""
+
+    def setUp(self):
+        super().setUp()
+        # nobody edits this checkout by hand: the user's own work is not there
+        git(self.repo, "checkout", "--", "tracked.txt")
+        (self.repo / "mine.txt").unlink()
+        self.laptop = Path(self.tmp.name) / "laptop"
+        subprocess.run(["git", "clone", "-q", str(self.remote), str(self.laptop)], check=True)
+        self.jobs.shutdown()
+        self.jobs = DevJobs(JobStore(Path(self.tmp.name) / "jobs.json"),
+                            dev_projects.Registry.in_memory(
+                                {"tail": prompt.Project("tail", self.repo, "DO: install", track=TRACK)}),
+                            runner=self.agent, opencode=Path(sys.executable), on_finish=self.finished.append)
+        self.addCleanup(self.jobs.shutdown)
+        self.agent.behaviour = "commit-only"      # what that run is allowed to: commit, and no push
+
+    def laptop_pushes(self, name, text):
+        """A commit from the laptop reaches the remote: main has moved."""
+        (self.laptop / name).write_text(text)
+        git(self.laptop, "add", ".")
+        git(self.laptop, "commit", "-q", "-m", f"laptop: {name}")
+        git(self.laptop, "push", "-q")
+        return git(self.laptop, "rev-parse", "HEAD")
+
+    def clean(self):
+        return git(self.repo, "status", "--porcelain") == ""
+
+
+class TrackedApproveTest(TrackedBase):
+    def test_the_clone_is_brought_forward_before_a_job_starts(self):
+        """A job is made on the remote's tip, not on a checkout that was
+        left behind — and its snapshot is taken of what it found there."""
+        theirs = self.laptop_pushes("new.txt", "from the laptop\n")
+        job = self._job()
+        self.assertEqual(self.head(), theirs)
+        self.assertEqual((self.repo / "new.txt").read_text(), "from the laptop\n")
+        self.assertEqual(git(self.repo, "rev-parse", job["snapshot"]["sha"] + "^"), theirs)
+        self.assertEqual((self.repo / "fix.txt").exists(), True)
+
+    def test_the_agent_only_commits_and_the_bridge_pushes(self):
+        job = self._job()
+        final = self._approve_and_wait(job["id"])
+        self.assertEqual((final["state"], final["error"]), (DONE, None))
+        commit = final["commit"]
+        self.assertEqual((commit["new_commits"], commit["pushed"], commit["upstream"]), (1, True, TRACK))
+        self.assertEqual((commit["sha"], commit["subject"]), (self.short_head(), "phone: fix it"))
+        self.assertEqual(git(self.remote, "rev-parse", "main"), self.head())
+        self.assertEqual(self.jobs.status(job["id"])["approved"]["job"], final["id"])
+        # the run: the rules without the push, and a prompt that offers none
+        run = self.agent.calls[-1]
+        self.assertIs(run["rules"], dev_job_runner.COMMIT_ONLY_RULES)
+        self.assertIs(run["auto"], False)
+        for needle in ("the commit.", "and run one\ncommand: `git commit`", "The Tail\nBridge pushes",
+                       "## Staged files (1)", "One line, nothing else"):
+            self.assertIn(needle, run["prompt"])
+        self.assertNotIn("`git push`", run["prompt"])
+        # …and the reply is git's answer to the whole job, not the run's half of it
+        self.assertEqual(final["reply"], f"Committed {self.short_head()}: phone: fix it. pushed to {TRACK}.")
+
+    def test_a_remote_that_moved_meanwhile_gets_the_commit_on_top(self):
+        job = self._job()
+        theirs = self.laptop_pushes("new.txt", "from the laptop\n")
+        final = self._approve_and_wait(job["id"])
+        self.assertEqual((final["state"], final["error"]), (DONE, None))
+        landed = git(self.remote, "rev-parse", "main")
+        self.assertEqual(git(self.remote, "rev-parse", "main^"), theirs)            # on top of the laptop's commit
+        self.assertEqual(git(self.remote, "show", "main:fix.txt"), "fixed: [BUG] The watch icon should be black and white")
+        self.assertEqual(git(self.remote, "show", "main:new.txt"), "from the laptop")
+        commit = final["commit"]
+        self.assertEqual((commit["new_commits"], commit["pushed"], commit["rebased"]), (1, True, True))
+        self.assertEqual((commit["sha"], commit["subject"]), (landed[:7], "phone: fix it"))   # a new sha, the same change
+        self.assertEqual((self.head(), self.clean()), (landed, True))
+        self.assertEqual(final["reply"], f"Committed {landed[:7]}: phone: fix it. pushed to {TRACK}.")
+        self.assertEqual(self.jobs.status(job["id"])["approved"]["job"], final["id"])
+
+    def test_a_commit_the_laptop_beat_to_the_same_file_goes_to_a_branch_of_its_own(self):
+        """Nothing is lost and nothing is forced: the commit is on the remote,
+        next to the laptop's, and the phone says where."""
+        job = self._job()
+        theirs = self.laptop_pushes("fix.txt", "the laptop's fix\n")
+        final = self._approve_and_wait(job["id"])
+        side = f"tail-dev/{final['id']}"
+        self.assertEqual((final["state"], final["error"]), (DONE, None))
+        commit = final["commit"]
+        self.assertEqual((commit["side"], commit["pushed"], commit["behind"]), (side, True, 1))
+        self.assertEqual((commit["branch"], commit["upstream"]), (side, f"origin/{side}"))
+        self.assertEqual(git(self.remote, "rev-parse", "main"), theirs)             # the laptop's commit, as it was
+        self.assertEqual(git(self.remote, "show", "main:fix.txt"), "the laptop's fix")
+        self.assertEqual(git(self.remote, "show", f"{side}:fix.txt"), "fixed: [BUG] The watch icon should be black and white")
+        # beside the laptop's commit, not on it: both start where main was
+        self.assertEqual(git(self.remote, "rev-parse", f"{side}^"), git(self.remote, "rev-parse", f"{theirs}^"))
+        # the clone is back on main, clean; the work is on the remote, so the job counts as approved
+        self.assertEqual((self.head(), self.clean()), (theirs, True))
+        self.assertEqual(self.jobs.status(job["id"])["approved"]["job"], final["id"])
+        self.assertEqual(final["reply"], f"Committed {commit['sha']}: phone: fix it. main had moved on — 1 newer "
+                         f"commit touching the same lines — so it could not go on top of it cleanly and was pushed "
+                         f"to the branch {side} instead. Nothing is lost: merge that branch by hand.")
+
+    def test_a_push_the_remote_refuses_is_tried_again_without_the_agent(self):
+        job = self._job()
+        hook = self.remote / "hooks" / "pre-receive"
+        hook.write_text("#!/bin/sh\necho 'refused by the remote' >&2\nexit 1\n")
+        hook.chmod(0o755)
+        final = self._approve_and_wait(job["id"])
+        self.assertEqual(final["state"], FAILED)
+        self.assertIn(f"committed {final['commit']['sha']}, but the push did not land: the push to {TRACK} was refused",
+                      final["error"])
+        self.assertIn("Approve again to push it", final["error"])
+        self.assertNotIn("approved", self.jobs.status(job["id"]))
+        made = self.head()
+        hook.unlink()
+        again = self._approve_and_wait(job["id"])
+        self.assertEqual((again["state"], again["error"]), (DONE, None))
+        self.assertEqual((again["commit"]["new_commits"], again["commit"]["pushed"]), (0, True))
+        self.assertEqual(len(self.commit_runs()), 1)                     # the bridge pushed it: no second run
+        self.assertEqual((self.head(), git(self.remote, "rev-parse", "main")), (made, made))
+        self.assertEqual(self.jobs.status(job["id"])["approved"]["job"], again["id"])
+        self.assertEqual(again["reply"], f"Nothing new to commit. pushed to {TRACK}.")
+
+    def test_the_preview_warns_of_a_remote_that_moved_instead_of_stopping_it(self):
+        job = self._job()
+        self.laptop_pushes("new.txt", "from the laptop\n")
+        view = self.jobs.approve_preview(job["id"])
+        self.assertEqual((view["can_approve"], view["reason"], view["remote_ahead"]), (True, None, 1))
+        self.assertEqual(view["warnings"], ["the remote has 1 commit(s) this checkout does not: the commit is put "
+                                            "on top of them when it is pushed — or, where the two touch the same "
+                                            "lines, on a branch of its own"])
+
+    def test_a_run_that_makes_no_commit_leaves_the_work_staged(self):
+        job = self._job()
+        self.agent.behaviour = "refuse"
+        final = self._approve_and_wait(job["id"])
+        self.assertEqual(final["state"], FAILED)
+        self.assertIn("no commit was made", final["error"])
+        self.assertEqual(git(self.repo, "status", "--porcelain", "--", "fix.txt"), "A  fix.txt")
+        self.assertNotIn("approved", self.jobs.status(job["id"]))
+        # nothing reached the remote, and nothing is tried again until the user asks
+        self.assertEqual(git(self.remote, "rev-parse", "main"), self.head())
+
+
+class TrackedDeleteTest(TrackedBase):
+    def test_changes_are_not_put_back_onto_a_clone_that_has_moved_on(self):
+        """The clone only moves forward when it is clean, so a job whose work
+        is still there can be reverted — and one from before it moved cannot:
+        its files would undo the newer commits with it."""
+        first = self._job()
+        (self.repo / "fix.txt").unlink()                    # dealt with by hand: the clone is clean again
+        theirs = self.laptop_pushes("new.txt", "from the laptop\n")
+        later = self._job("a later job")                   # made on the moved-forward clone
+        self.assertEqual(self.head(), theirs)
+        view = self.jobs.delete_preview(first["id"])
+        self.assertEqual((view["can_delete"], view["can_revert"]), (True, False))
+        self.assertEqual(view["revert_reason"], "the checkout has moved forward since this job ran — it follows its "
+                         "branch — so putting its files back would undo the newer commits too. Delete it without "
+                         "reverting, or revert the files by hand")
+        with self.assertRaises(Rejected):
+            self.jobs.delete(first["id"], revert=True)
+        self.assertEqual(self.jobs.delete(first["id"])["deleted"], [first["id"]])          # without reverting: yes
+        # …while the later job, made where the clone still is, is reverted
+        out = self.jobs.delete(later["id"], revert=True)
+        self.assertEqual((out["reverted"], out["paths"]), (1, ["fix.txt"]))
+        self.assertEqual((self.head(), self.clean(), (self.repo / "new.txt").exists()), (theirs, True, True))
+
 
 class CannotApproveTest(ApproveBase):
     def test_a_job_that_is_still_running_cannot_be_approved(self):

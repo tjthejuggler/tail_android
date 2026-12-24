@@ -409,6 +409,16 @@ class CommitRulesTest(unittest.TestCase):
                     "git push *--delete*", "git push *--mirror*", "git push *--prune*"):
             self.assertIn(cmd, refused)
 
+    def test_a_run_that_only_commits_is_offered_no_push(self):
+        """The same rules where the bridge pushes (a checkout that follows a
+        branch — dev_host.land): the one push allowed taken out, so `git push`
+        falls through to the first rule and is refused like anything else."""
+        import dev_job_runner
+        only = dev_job_runner.COMMIT_ONLY_RULES
+        self.assertEqual([r["resource"] for r in only if r["action"] == "shell" and r["effect"] == "allow"],
+                         ["git status*", "git diff*", "git log*", "git show*", "git commit*"])
+        self.assertEqual(only, [r for r in self.rules if r["resource"] != "git push*"])
+
     def test_normal_jobs_never_commit(self):
         import dev_job_runner
         denied = [r["resource"] for r in dev_job_runner.DENY_RULES

@@ -86,13 +86,18 @@ class Project:
     directory: Path
     done: str            # "definition of done" appended to every job prompt
     packages: Tuple[str, ...] = ()   # Android apps whose dev bubble leads here
+    # `remote/branch` this checkout follows — a clone on an always-on server.
+    # Before a job it is moved forward to it, when nothing is uncommitted
+    # there (dev_host.py). Empty: the user's own checkout, left where it is.
+    track: str = ""
 
 
 def load_projects(raw: Optional[str] = None) -> Dict[str, Project]:
     """The projects this host can run jobs for.
 
-    ``raw`` is ``{"name": {"dir": "...", "done": "...", "packages": [...]}}``
-    — the shape of ``DEV_PROJECTS_JSON`` and of the registry file alike.
+    ``raw`` is ``{"name": {"dir": "...", "done": "...", "packages": [...],
+    "track": "origin/main"}}`` — the shape of ``DEV_PROJECTS_JSON`` and of
+    the registry file alike (``track`` is optional).
     Without it, only Tail is registered, linked to Tail's own package.
     Malformed JSON is logged and yields no projects rather than taking the
     whole bridge down at import — the endpoint then answers 503.
@@ -104,7 +109,8 @@ def load_projects(raw: Optional[str] = None) -> Dict[str, Project]:
         data = json.loads(raw)
         return {
             name: Project(name, Path(str(cfg.get("dir", ""))), str(cfg.get("done", "")),
-                          tuple(str(p) for p in cfg.get("packages") or []))
+                          tuple(str(p) for p in cfg.get("packages") or []),
+                          track=str(cfg.get("track") or "").strip())
             for name, cfg in data.items()
             if isinstance(cfg, dict) and cfg.get("dir")
         }
@@ -229,6 +235,24 @@ questions. If a command is refused, do not try it another way: stop and
 report what was refused.
 """
 
+# The same run where the bridge pushes (a checkout that follows a branch of
+# its remote — dev_host.land): the commit is its whole part.
+COMMIT_RUN_NO_PUSH = """\
+## What this run is
+
+The user approved this work from the phone. The Tail Bridge has already
+done the deciding: exactly the approved changes are staged ("Changes to be
+committed" in `git status`), and nothing else in the checkout may go into
+the commit. Your part is to write the commit message and commit. The Tail
+Bridge pushes: this checkout follows a branch of its remote, and the commit
+may have to be moved onto a newer tip first.
+
+You may read (git status / diff / log / show, and files) and run one
+command: `git commit`. Everything else is refused — pushing, staging,
+unstaging or editing a file, `--amend`, `-a`, and questions. If a command
+is refused, do not try it another way: stop and report what was refused.
+"""
+
 COMMIT_MESSAGE = """\
 ## The commit message
 
@@ -254,6 +278,14 @@ COMMIT_REPLY = """\
 Two lines, nothing else: the commit (`<short sha> <subject>`, or "no
 commit" with git's reason), and the push (`pushed to <upstream>`, or "not
 pushed" with git's reason).
+"""
+
+COMMIT_REPLY_NO_PUSH = """\
+## Final message
+
+One line, nothing else: the commit (`<short sha> <subject>`, or "no
+commit" with git's reason). Say nothing about pushing: that is not this
+run's to do.
 """
 
 
@@ -292,19 +324,26 @@ def _staged_block(files: List[dict]) -> List[str]:
     return lines + [""]
 
 
-def commit_prompt(project: Project, covered: List[dict], plan: dict, note: str = "") -> str:
+def commit_prompt(project: Project, covered: List[dict], plan: dict, note: str = "",
+                  pushed_by_bridge: bool = False) -> str:
     """What the run that commits an approved job receives: what is staged and
     why, how to write the message and build the command, where to push — and
     that it can do nothing else. With nothing left to stage it is a push
-    only, of commits that were made some other way."""
+    only, of commits that were made some other way.
+
+    With [pushed_by_bridge] (a checkout that follows a branch, where the
+    bridge lands the commit — dev_host.land) the run only commits, and is
+    not offered a push.
+    """
     to_commit = bool(plan.get("pending"))
     push = _push_step(plan)
     lines = [
         f"The user approved work on `{project.name}` from the Tail dev bubble on the phone, "
-        "and this run finishes it: " + ("the commit, then the push." if to_commit
+        "and this run finishes it: " + ("the commit, then the push." if to_commit and not pushed_by_bridge
+                                         else "the commit." if to_commit
                                          else "the push of commits that are already made."),
         "",
-        COMMIT_RUN,
+        COMMIT_RUN_NO_PUSH if pushed_by_bridge else COMMIT_RUN,
     ]
     steps: List[str] = []
     if to_commit:
@@ -313,8 +352,10 @@ def commit_prompt(project: Project, covered: List[dict], plan: dict, note: str =
     lines += _covered_block(covered)
     if note:
         lines += ["## The user's note with the approval", note, ""]
-    steps.append(f"Push: {push}")
-    lines += ["## Steps", ""] + [f"{i}. {step}" for i, step in enumerate(steps, 1)] + ["", COMMIT_REPLY]
+    if not pushed_by_bridge:
+        steps.append(f"Push: {push}")
+    lines += ["## Steps", ""] + [f"{i}. {step}" for i, step in enumerate(steps, 1)]
+    lines += ["", COMMIT_REPLY_NO_PUSH if pushed_by_bridge else COMMIT_REPLY]
     return "\n".join(lines)
 
 

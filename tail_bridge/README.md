@@ -143,6 +143,48 @@ Deploy = copy the changed files next to `venv/`, then
 `systemctl restart tail-bridge-vps garmin-proxy-vps`. Keep the two bridges on
 the same code: the laptop and the VPS run the same `bridge_server.py`.
 
+#### Dev jobs on the VPS (2026-12-24)
+
+The VPS bridge runs dev jobs with the same modules as the laptop's — `dev_*.py`
+next to `bridge_server.py`, the same `OPENCODE_BIN` default — and its own
+registry: one clone per project, in `/srv/tail_dev/`, that follows a branch.
+
+1. **A clone nobody edits**: `git clone https://github.com/tjthejuggler/tail_android.git /srv/tail_dev/tail`
+   (the repository is public, so cloning needs no token; pushes use root's
+   `~/.git-credentials`). An identity for the clone alone (`git config
+   user.name` / `user.email`, `commit.gpgsign false`), since root has none.
+2. **The registry**, `/root/.config/tail_bridge/dev_projects.json`:
+   `{"tail": {"dir": "/srv/tail_dev/tail", "track": "origin/main", "done": "…", "packages": ["com.example.tail"]}}`
+   — `done` is `DEFAULT_DONE` (`dev_job_prompt.py`) verbatim; `track` is what
+   makes the bridge move the clone forward before a job and land approvals
+   itself. Without `track` the server is just another laptop.
+3. **A Gradle home of its own**, `/srv/tail_dev/gradle-home`, whose
+   `gradle.properties` says `org.gradle.java.home=/usr/lib/jvm/java-21-openjdk-amd64`:
+   Tail's own `gradle.properties` pins a JDK 17 path that does not exist on the
+   VPS, and the user-home file takes precedence over the project's. The same
+   file sets `systemProp.org.gradle.daemon.idletimeout=1200000`: a daemon that
+   has finished a build keeps some 2 GB resident on a 6 GB machine for three
+   hours by default; here it leaves after 20 idle minutes.
+4. **A drop-in**, `/etc/systemd/system/tail-bridge-vps.service.d/dev-jobs.conf`:
+   `HOME=/root` (the unit has no `User=`, so no home: git would find neither
+   its credentials nor its config, adb neither its key), `ANDROID_HOME`,
+   `JAVA_HOME`, a `PATH` with the JDK's `bin` and the SDK's `platform-tools`
+   (the unit's default has neither), `GRADLE_USER_HOME`, and
+   `DEV_ADB_TARGET=<phone>:5555` — the phone's Tailscale address, also set as
+   `ANDROID_SERIAL`, since packd uses the same adb server and a job's install
+   is to go to that one phone. `systemctl daemon-reload`, then restart.
+5. **Warm the Gradle home once by hand** — `./gradlew assembleDebug` in the
+   clone, as root with that environment — so the first job does not spend its
+   first minutes downloading Gradle and the dependencies. The first build
+   (2026-12-24) took 20 minutes and swapped heavily: the project's own
+   `-Xmx4g` heap on a machine with 6 GB. Build output and `.gradle/` are
+   gitignored there, so the clone stays clean.
+
+On the phone: the VPS as **Remote server URL** with the app token in Settings.
+"Run new dev jobs on the server" (on by default) offers new work to the server
+first; the laptop takes what the server does not take, and the laptop path is
+unchanged where no server is set up.
+
 A bridge restart takes up to ~50 s rather than ~1 s: uvicorn's graceful
 shutdown waits for in-flight long-polls (the phone's 45 s
 `pc_widget/events/wait`, the laptop's 50 s `peer/acks`) before the old
@@ -350,8 +392,9 @@ Env knobs: `STOCKFISH_PATH`, `CHESS_ANALYSIS_DB`, `CHESS_ANALYSIS_THREADS`
 
 *Updated 2026-12-22T12:35Z — projects, follow-ups, the Build agent, deny
 rules, snapshots; 2026-12-23 — delete with revert, jobs in a project without
-git, and approving a job (commit + push through OpenCode). See the
-phone-side entries at the top of the repo README.*
+git, and approving a job (commit + push through OpenCode); 2026-12-24 — the
+phone's deny rules, and dev jobs on the server. See the phone-side entries
+at the top of the repo README.*
 
 The phone's dev popup (bugs / features typed on the phone, each with the
 screen it was typed on) used to write `debug_tail.json` into a Syncthing
@@ -376,7 +419,9 @@ other apps:
 - **Projects** (`dev_projects.py`). Which laptop project builds which phone
   app lives in `~/.config/tail_bridge/dev_projects.json`
   (`{"name": {"dir": "…", "done": "…", "packages": ["com.example.x"]}}`;
-  hand edits are picked up live, a damaged file is moved to `.json.damaged`).
+  hand edits are picked up live, a damaged file is moved to `.json.damaged`;
+  an optional `track`, `"origin/main"`, marks a clone that follows a branch
+  of its remote — a server's project, see **Dev jobs on the server** below).
   Unregistered Gradle projects (searched two levels deep under
   `~/AndroidStudioProjects` and `~/Projects`, `applicationId` read as a hint)
   are offered as candidates for an app with no project yet, and linked from
@@ -427,7 +472,8 @@ other apps:
   approving again only pushes. Timeout `DEV_COMMIT_TIMEOUT_SEC` (10 min).
   A commit job's record carries `commit` (sha, subject, new_commits,
   branch, upstream, pushed) and `approves`; the jobs it covered carry
-  `approved = {job, at, sha}`.
+  `approved = {job, at, sha}`. On a clone that follows a branch (`track`)
+  the run only commits and the bridge pushes — below.
 - **Delete, with a revert**: `GET dev/jobs/{id}/delete` says what it would
   do; `DELETE dev/jobs/{id}` (`?revert=true`) removes the record and
   everything filed on it (details in the repo README).
@@ -438,9 +484,42 @@ other apps:
   left `running` by a bridge restart is marked `failed` on the next start.
 - **Timeout**: `DEV_JOB_TIMEOUT_SEC` (default 45 min) → the session is
   stopped and the job reports `timed out …; continue it in the TUI`.
-- **Laptop only.** The worker starts only where the OpenCode binary exists;
-  elsewhere (the VPS) `POST /api/v1/dev/opencode` answers `503`. The phone
-  targets the laptop bridge alone for this, like assist actions.
+- **Laptop and server.** The worker starts only where the OpenCode binary
+  exists; elsewhere `POST /api/v1/dev/opencode` answers `503`. The same
+  modules run on the laptop and on the VPS, each with its own registry and
+  its own job history, and the phone asks the machine a job is on for
+  everything about it. New work goes to the server first while the phone's
+  switch "Run new dev jobs on the server" is on and the server takes it;
+  the laptop takes whatever it does not — and is all there is, as before,
+  where no server is set up.
+- **Dev jobs on the server** (`dev_host.py`). The laptop is where the user
+  works: its checkout is left exactly where it is, and nothing is done
+  there. An always-on server has, per project, a clone nobody edits that
+  follows a branch of its remote (the registry's `track`):
+  - *Before a job* the clone is moved forward to that branch — `fetch` and
+    `merge --ff-only`, and only when nothing is uncommitted there: a job's
+    work waiting for its approval stays, and a commit that was never pushed
+    stays. Then the phone is attached to the server's adb
+    (`DEV_ADB_TARGET`), over Tailscale — so to the agent it is the same
+    phone on the same adb as on a laptop, and a definition of done needs
+    no word about where the job runs. Nothing in this step can keep a job
+    from starting: whatever fails is logged and the job runs on what there
+    is.
+  - *Approving on such a clone*: the agent only commits (`COMMIT_ONLY_RULES`
+    — `git push` is refused there like anything else not on the list) and
+    the bridge lands the commit: `fetch`, a rebase onto the tracked branch
+    when the remote has moved since (the laptop pushes too), then
+    `push HEAD:refs/heads/<branch>`. "The remote has moved" is a warning
+    there, not a block. A rebase that does not go through cleanly is
+    aborted and the commit is pushed to a branch of its own,
+    `tail-dev/<job id>` — nothing is lost, a person merges it by hand — and
+    the clone is put back on its branch. Either way the job's reply is
+    git's wording, never the agent's, and a push that did not land leaves
+    the job unapproved with git's reason; Approve again only pushes.
+  - *Delete with a revert* is refused on such a clone when it has moved
+    forward since the job ran: writing the snapshot's files back would undo
+    the newer commits with the job's work.
+  - What it takes on the VPS: under [VPS deployment](#vps-deployment-systemd).
 - **Reply vs error**: `reply` is the agent's closing message (the text after
   its last tool call); `error` is set only when the job did not end cleanly,
   so the phone never has to infer failure from the reply. Lists carry the
@@ -452,7 +531,9 @@ other apps:
   (registry, discovery, links), `dev_job_runner.py` (spawns `opencode run`,
   folds its NDJSON events), `dev_snapshot.py`, `dev_store.py` + `dev_jobs.py`
   (store, worker, validation), `dev_job_notify.py`, `dev_approve.py` (the
-  git side of an approval); thirteen thin routes in `bridge_server.py`.
+  git side of an approval), `dev_host.py` (what a server's clone needs:
+  forward before a job, the phone attached, a commit landed); thirteen thin
+  routes in `bridge_server.py`.
   Tests:
   `venv/bin/python3 -m unittest discover -p "test_dev*.py"`.
 
@@ -542,11 +623,12 @@ enable the bridge toggle in Settings and it connects automatically.
 | `DEV_AGENT` | `build` | OpenCode agent for dev jobs (its permission rules are overridden per job, in the job's own config) |
 | `DEV_MODEL` | `zai-coding-plan/glm-5.4-low` | Model for dev jobs |
 | `DEV_JOB_TIMEOUT_SEC` | `2700` | Stop a dev job after this long (45 min) |
-| `DEV_PROJECTS_JSON` | `~/.config/tail_bridge/dev_projects.json` | The project registry: `{"name": {"dir": "…", "done": "…", "packages": ["…"]}}`; falls back to the built-in `tail` entry |
+| `DEV_PROJECTS_JSON` | `~/.config/tail_bridge/dev_projects.json` | The project registry: `{"name": {"dir": "…", "done": "…", "packages": ["…"], "track": "origin/main"}}` (`track` optional: a clone that follows a branch of its remote); falls back to the built-in `tail` entry |
 | `DEV_PROJECT_ROOTS` | `~/AndroidStudioProjects:~/Projects` | Where unregistered Gradle projects are looked for (two levels deep) as candidates for a new app |
 | `DEV_SNAPSHOT_KEEP` | `30` | Pre-job snapshots (`refs/tail-bridge/dev-jobs/<job id>`) kept |
 | `DEV_JOB_NOTIFY` | `1` | `notify-send` + a dashboard history line when a job finishes; `0` disables |
 | `DEV_JOBS_DIR` | `~/.config/tail_bridge` | Directory holding `dev_jobs.json` |
+| `DEV_ADB_TARGET` | (unset) | `host:port` of the phone's adb; before a job the bridge runs `adb connect` on it. For a server, where the phone is not attached to the machine's adb; unset, nothing is attached |
 
 ## 2026-09-26 — Garmin sync outage: root cause & fix
 

@@ -211,13 +211,17 @@ def stage(repo: Path, paths: Sequence[str]) -> None:
         _git(repo, "add", "--all", "--", *paths[start:start + STAGE_CHUNK], env=env)
 
 
-def preview(repo: Path, baseline: Optional[str], place: Optional[dict] = None) -> dict:
+def preview(repo: Path, baseline: Optional[str], place: Optional[dict] = None,
+            track: str = "") -> dict:
     """Everything the phone shows before approving — the files, the branch,
     what is not on the remote yet — and ``blocked``: why nothing may be
     committed (None when it may). Warnings are things to know, not stoppers.
 
     ``files`` is the whole list: what is staged later is exactly this. A
     caller showing it trims it (see [MAX_FILES]) and counts the rest.
+    ``track`` is set for a checkout that follows a branch of its remote
+    (dev_host.land): there a remote that has moved is no reason to stop —
+    the commit is put on top of the newer commits when it is landed.
     """
     repo = Path(repo)
     place = place or where(repo)
@@ -241,7 +245,7 @@ def preview(repo: Path, baseline: Optional[str], place: Optional[dict] = None) -
                    "make its first commit on the laptop")
         return out
     if not place["remote"]:
-        out["warnings"].append("the repository has no remote: the commit stays on this laptop")
+        out["warnings"].append("the repository has no remote: the commit stays on this machine")
     else:
         unreachable = fetch(repo, place["remote"])
         if unreachable:
@@ -281,9 +285,20 @@ def preview(repo: Path, baseline: Optional[str], place: Optional[dict] = None) -
     else:
         out["warnings"].append(NO_BASELINE)
     if out["remote_ahead"] and (out["unpushed"] or out["pending"]):
-        block(f"the remote has {out['remote_ahead']} commit(s) this checkout does not, so the push "
-              "would be refused — pull on the laptop first")
+        moved = f"the remote has {out['remote_ahead']} commit(s) this checkout does not"
+        if track:
+            out["warnings"].append(f"{moved}: the commit is put on top of them when it is pushed — "
+                                   "or, where the two touch the same lines, on a branch of its own")
+        else:
+            block(f"{moved}, so the push would be refused — pull on the laptop first")
     return out
+
+
+def tip(repo: Path) -> dict:
+    """The commit HEAD is on: its short sha and subject."""
+    line = _git(_root(repo), "log", "-1", "--format=%h%x00%s", check=False)
+    sha, _, subject = (line or "").strip().partition("\0")
+    return {"sha": sha or None, "subject": subject or None}
 
 
 def verify(repo: Path, before: dict, paths: Sequence[str]) -> dict:
