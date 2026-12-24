@@ -13,8 +13,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -89,51 +92,48 @@ fun HabitAskFlash(
     ) {
         Box(
             modifier = Modifier
+                // Bounded card: without a width cap a long question took the
+                // whole row and squeezed the texts beside it to one letter
+                // per line, growing the card to fill the screen.
+                .padding(horizontal = 12.dp)
+                .widthIn(max = 480.dp)
+                .fillMaxWidth()
                 .background(Color(0xFF2A2A2E), RoundedCornerShape(12.dp))
                 .border(1.dp, Color(0xFF444444), RoundedCornerShape(12.dp))
-                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
             Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                // Title row (may wrap if very long, but won't squish buttons)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = title,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Color(0xFFFFD700)
-                    )
-                }
-                // Question + meta row
-                Row(
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = question,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Normal,
-                        color = Color(0xFFAAAAAA)
-                    )
-                    if (metaLabel != null) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "· $metaLabel",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Normal,
-                            color = Color(0xFF888888)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "(waits in 🔔 if unanswered)",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Normal,
-                        color = Color(0xFF888888)
-                    )
-                }
+                // Headline — its own line, wraps to at most two.
+                Text(
+                    text = title,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFFFFD700),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                // The question — its own line so it always has the full card width.
+                Text(
+                    text = question,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Normal,
+                    color = Color(0xFFDDDDDD),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                // Meta + hint, one quiet line beneath.
+                Text(
+                    text = listOfNotNull(metaLabel?.let { "· $it" }, "(waits in 🔔 if unanswered)")
+                        .joinToString("  "),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Normal,
+                    color = Color(0xFF888888),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 // Editable length (movie asks only) — partial watches can be
                 // logged with the actually-watched minutes instead of the
                 // full file length.

@@ -1,6 +1,7 @@
 package com.example.tail.ui.grid
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -82,7 +83,7 @@ internal fun MissedReminderSection(
                 val summary = when {
                     !enabled -> if (isPillLog) "Nag daily when a pill runs out"
                         else "Nag daily when this habit slips"
-                    isPillLog && pillDays.isEmpty() -> "On — pick the pills to watch below"
+                    isPillLog && pillDays.isEmpty() -> "On — no pills chosen yet"
                     isPillLog -> "${pillDays.size} ${noun(pillDays.size)} watched · daily until taken"
                     else -> "After ${MissedReminders.daysWord(days!!)} without it · daily until done"
                 }
@@ -104,28 +105,33 @@ internal fun MissedReminderSection(
         if (!enabled) return@Column
 
         if (isPillLog) {
+            // The per-pill gaps live in a pop-up, not as a list to scroll
+            // past in the edit panel.
+            var showPills by remember(habitName) { mutableStateOf(false) }
             Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "  Remind me after this many days without each pill:",
-                color = Color(0xFFAAAAAA), fontSize = 11.sp
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            // Pills with a reminder first, then the rest of the catalog.
-            val ordered = remember(pillDays, catalog) {
-                val set = pillDays.keys
-                catalog.sortedBy { it.lowercase() }.sortedByDescending { it in set }
-            }
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 250.dp)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                for (pill in ordered) {
-                    PillReminderRow(
-                        pill = pill,
-                        days = pillDays[pill],
-                        onSetDays = { onSetPillDays(habitName, pill, it) }
-                    )
+            PillPickerRow(
+                label = if (pillDays.isEmpty()) "Choose pills to watch…"
+                    else "Pills watched: ${pillDays.size} ▸",
+                highlight = pillDays.isNotEmpty()
+            ) { showPills = true }
+            if (showPills) {
+                PillReminderDialog(
+                    title = "⏰ Missed reminder",
+                    hint = "Remind me after this many days without each pill:",
+                    count = pillDays.size,
+                    onDismiss = { showPills = false }
+                ) {
+                    // Pills with a reminder first, then the rest of the catalog.
+                    for (pill in remember(pillDays, catalog) {
+                        val set = pillDays.keys
+                        catalog.sortedBy { it.lowercase() }.sortedByDescending { it in set }
+                    }) {
+                        PillReminderRow(
+                            pill = pill,
+                            days = pillDays[pill],
+                            onSetDays = { onSetPillDays(habitName, pill, it) }
+                        )
+                    }
                 }
             }
         } else {
@@ -196,6 +202,35 @@ internal fun MissedReminderSection(
     }
 }
 
+/** Full-width tappable row that opens a pill pop-up. */
+@Composable
+internal fun PillPickerRow(label: String, highlight: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (highlight) Color(0xFF2A2A30) else Color(0xFF222226))
+            .border(
+                1.dp,
+                if (highlight) NagAccent.copy(alpha = 0.6f) else Color(0xFF3A3A40),
+                RoundedCornerShape(8.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            color = if (highlight) Color(0xFFE0E0E0) else Color(0xFFAAAAAA),
+            fontSize = 12.sp,
+            fontWeight = if (highlight) FontWeight.Medium else FontWeight.Normal,
+            modifier = Modifier.weight(1f)
+        )
+        Text(text = if (highlight) "Edit" else "Set", color = NagAccent, fontSize = 12.sp)
+    }
+}
+
 /** One pill of a pill-log habit: switch + "after N days" stepper. */
 @Composable
 private fun PillReminderRow(
@@ -207,19 +242,19 @@ private fun PillReminderRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 1.dp),
+            .padding(vertical = 3.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = pill,
-            color = if (on) Color(0xFFCCCCCC) else Color(0xFF888888),
-            fontSize = 11.sp,
+            color = if (on) Color(0xFFE0E0E0) else Color(0xFF999999),
+            fontSize = 13.sp,
             modifier = Modifier.weight(1f)
         )
         if (on) {
+            Spacer(modifier = Modifier.width(8.dp))
             DaysStepper(days = days!!) { onSetDays(it) }
-            Spacer(modifier = Modifier.width(4.dp))
         }
         NagSwitch(
             checked = on,
@@ -235,18 +270,17 @@ private fun DaysStepper(days: Int, onChange: (Int) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         StepButton("−", enabled = days > 1) { onChange((days - 1).coerceAtLeast(1)) }
         Text(
-            text = "$days",
+            text = "$days d",
             color = NagAccent,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier
-                .width(28.dp)
+                .width(34.dp)
                 .padding(horizontal = 2.dp)
         )
         StepButton("+", enabled = days < 365) { onChange((days + 1).coerceAtMost(365)) }
     }
 }
-
 @Composable
 private fun StepButton(label: String, enabled: Boolean, onClick: () -> Unit) {
     Box(

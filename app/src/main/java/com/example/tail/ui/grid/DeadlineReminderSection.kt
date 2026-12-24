@@ -51,7 +51,7 @@ private val DueTrack = Color(0xFF14443F)
  *
  * @param time The habit's "HH:mm", or null when off.
  * @param pillTimes Pill name → "HH:mm" (pill-log habits only).
- * @param catalog Every known pill name, for the per-pill list.
+ * @param catalog Every known pill name, for the per-pill pop-up.
  */
 @Composable
 internal fun DeadlineReminderSection(
@@ -78,7 +78,7 @@ internal fun DeadlineReminderSection(
                 Text("⏳ Remind by a time", color = Color(0xFFCCCCCC), fontSize = 12.sp)
                 val summary = when {
                     !enabled -> "Nudge me if it isn't logged by a set time"
-                    isPillLog && pillTimes.isEmpty() -> "On — pick a time for each pill below"
+                    isPillLog && pillTimes.isEmpty() -> "On — no pills chosen yet"
                     isPillLog -> "${pillTimes.size} ${if (pillTimes.size == 1) "pill" else "pills"} with a time"
                     else -> "If not logged by $time — daily"
                 }
@@ -97,53 +97,31 @@ internal fun DeadlineReminderSection(
         if (!enabled) return@Column
 
         if (isPillLog) {
+            // The per-pill times live in a pop-up, not as a list to scroll
+            // past in the edit panel.
+            var showPills by remember(habitName) { mutableStateOf(false) }
             Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "  Remind me at this time if a pill isn't logged yet:",
-                color = Color(0xFFAAAAAA), fontSize = 11.sp
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            val ordered = remember(pillTimes, catalog) {
-                val set = pillTimes.keys
-                catalog.sortedBy { it.lowercase() }.sortedByDescending { it in set }
-            }
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 250.dp)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                for (pill in ordered) {
-                    val pillTime = pillTimes[pill]
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 1.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = pill,
-                            color = if (pillTime != null) Color(0xFFCCCCCC) else Color(0xFF888888),
-                            fontSize = 11.sp,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (pillTime != null) {
-                            TimeChip(pillTime) { editing = if (editing == pill) NONE else pill }
-                            Spacer(modifier = Modifier.padding(2.dp))
-                        }
-                        DueSwitch(
-                            checked = pillTime != null,
-                            onToggle = {
-                                onSetPillTime(habitName, pill, if (pillTime != null) null else DEFAULT_DEADLINE)
-                            },
-                            compact = true
-                        )
-                    }
-                    if (pillTime != null && editing == pill) {
-                        TimeWheel(
-                            initial = pillTime,
-                            onCancel = { close() },
-                            onSave = { t -> onSetPillTime(habitName, pill, t); close() }
+            PillPickerRow(
+                label = if (pillTimes.isEmpty()) "Choose pills and times…"
+                    else "Pills with a time: ${pillTimes.size} ▸",
+                highlight = pillTimes.isNotEmpty()
+            ) { showPills = true }
+            if (showPills) {
+                PillReminderDialog(
+                    title = "⏳ Remind by a time",
+                    hint = "Remind me at this time if a pill isn't logged yet:",
+                    count = pillTimes.size,
+                    onDismiss = { showPills = false }
+                ) {
+                    // Pills with a time first, then the rest of the catalog.
+                    for (pill in remember(pillTimes, catalog) {
+                        val set = pillTimes.keys
+                        catalog.sortedBy { it.lowercase() }.sortedByDescending { it in set }
+                    }) {
+                        PillTimeRow(
+                            pill = pill,
+                            time = pillTimes[pill],
+                            onSetTime = { onSetPillTime(habitName, pill, it) }
                         )
                     }
                 }
@@ -166,13 +144,54 @@ internal fun DeadlineReminderSection(
     }
 }
 
+/** One pill of a pill-log habit: switch + its "HH:mm" (tap to change). */
+@Composable
+private fun PillTimeRow(
+    pill: String,
+    time: String?,
+    onSetTime: (String?) -> Unit
+) {
+    var editing by remember { mutableStateOf(false) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = pill,
+                color = if (time != null) Color(0xFFE0E0E0) else Color(0xFF999999),
+                fontSize = 13.sp
+            )
+            if (editing && time != null) {
+                TimeWheel(
+                    initial = time,
+                    onCancel = { editing = false },
+                    onSave = { onSetTime(it); editing = false }
+                )
+            }
+        }
+        if (time != null) {
+            Spacer(modifier = Modifier.padding(4.dp))
+            TimeChip(time) { editing = !editing }
+        }
+        DueSwitch(
+            checked = time != null,
+            onToggle = { onSetTime(if (time != null) null else DEFAULT_DEADLINE); editing = false },
+            compact = true
+        )
+    }
+}
+
 /** The time as a tappable chip ("20:00 ▸") that opens / closes the wheel. */
 @Composable
 private fun TimeChip(time: String, onClick: () -> Unit) {
     Text(
         text = "$time ▸",
         color = DueAccent,
-        fontSize = 12.sp,
+        fontSize = 13.sp,
         fontWeight = FontWeight.Medium,
         modifier = Modifier
             .background(DueTrack, RoundedCornerShape(6.dp))

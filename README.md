@@ -1,6 +1,10 @@
 # Tail — Habit Tracker Android App
 
-**Last updated:** 2026-12-24T00:36Z
+**Last updated:** 2026-12-24T00:53Z
+
+## 2026-12-24T00:53Z — Pill reminder settings move to pop-ups; in-app reminder card re-laid out
+- **Pill reminders are pop-ups now.** For pill-log habits the edit panel no longer lists every pill inline for "Missed reminder" and "Remind by a time". Each shows one row ("Pills watched: 3 ▸" / "Pills with a time: 2 ▸") that opens a dialog (`PillReminderDialog`) with the catalog, chosen pills on top, each with its switch and gap or time.
+- **In-app reminder card (`HabitAskFlash`).** A long question had no width cap, so it squeezed the texts beside it to a letter a line and the card grew to the whole screen. The card is now bounded (max 480 dp, screen margins) and stacked: headline, question on its own line, one quiet meta line, then Yes / No. Applies to every in-app ask (scheduled asks, movie asks, missed and by-time reminders).
 
 ## 2026-12-24T00:36Z — Remind by a time (per habit, per pill); and a rename now moves absolutely everything
 - **⏳ Remind by a time** (edit panel, under "Missed reminder"): at a chosen time each day, a reminder is posted if the habit has **no entry yet today** — "X isn't logged yet today — do it now?". Logged before the time → nothing that day; one reminder per day and target. Pill-log habits get the time **per pill** (switch = master toggle, pills with a time sorted on top), so a morning and an evening supplement are each checked at their own hour.
