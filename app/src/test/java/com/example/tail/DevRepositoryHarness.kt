@@ -54,6 +54,10 @@ sealed class Call {
     object Projects : Call()
     class Link(val packageName: String, val project: String?, val directory: String?) : Call()
     class Unlink(val packageName: String) : Call()
+    class DeletePreview(val jobId: String) : Call()
+    class Delete(val jobId: String, val revert: Boolean) : Call()
+    class ApprovePreview(val jobId: String) : Call()
+    class Approve(val jobId: String, val requestId: String, val note: String, val appPackage: String, val appVersion: String?) : Call()
 }
 
 /** The laptop as a test scripts it: every call is recorded, every answer chosen. */
@@ -80,6 +84,11 @@ class FakeDevApi : DevApi {
         take(Call.Link(packageName, project, directory))
 
     override suspend fun unlink(packageName: String) = take(Call.Unlink(packageName))
+    override suspend fun deletePreview(jobId: String) = take(Call.DeletePreview(jobId))
+    override suspend fun delete(jobId: String, revert: Boolean) = take(Call.Delete(jobId, revert))
+    override suspend fun approvePreview(jobId: String) = take(Call.ApprovePreview(jobId))
+    override suspend fun approve(jobId: String, requestId: String, note: String, appPackage: String, appVersion: String?) =
+        take(Call.Approve(jobId, requestId, note, appPackage, appVersion))
 }
 
 abstract class DevRepositoryHarness {

@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.tail.data.debug.OWN_PACKAGE
 import com.example.tail.data.debug.DevCandidate
 import com.example.tail.data.debug.DevConnection
+import com.example.tail.data.debug.DevApprovePreview
+import com.example.tail.data.debug.DevDeletePreview
 import com.example.tail.data.debug.DevFormat
 import com.example.tail.data.debug.DevItem
 import com.example.tail.data.debug.DevItemStatus
@@ -240,9 +242,71 @@ class DevPopupViewModel(val repo: DevRepository, val start: DevStart) : ViewMode
         )
     }
 
+    // ── deleting a job ────────────────────────────────────────────────────────
+
+    /** What the laptop said deleting this job would do; null until it answered. */
+    val deletePreview = MutableStateFlow<Pair<String, DevDeletePreview>?>(null)
+
+    /** Asks the laptop what deleting [job] would do, for the dialog to show before anything goes. */
+    fun askDelete(job: DevJob) = whileBusy {
+        deletePreview.value = null
+        when (val reply = repo.deletePreview(job)) {
+            is DevReply.Ok -> deletePreview.value = job.id to reply.value
+            is DevReply.Refused -> message("The laptop said no: ${reply.detail}")
+            is DevReply.Unreachable -> message(LAPTOP_SILENT)
+        }
+    }
+
+    /** Deletes the job's record — and its changes first, when [revert] was chosen. */
+    fun deleteJob(job: DevJob, revert: Boolean) = whileBusy {
+        when (val reply = repo.delete(job, revert)) {
+            is DevReply.Ok -> {
+                deletePreview.value = null
+                if (_page.value is DevPage.Job && (_page.value as DevPage.Job).id == job.id) show(DevTab.HISTORY)
+                val undone = reply.value.reverted
+                message(
+                    if (revert && undone == 0) "Deleted — there was nothing to revert"
+                    else if (undone != null) "Deleted, and $undone file${if (undone == 1) "" else "s"} put back"
+                    else "Deleted"
+                )
+                refreshOnce()
+            }
+            is DevReply.Refused -> message("The laptop said no: ${reply.detail}")
+            is DevReply.Unreachable -> message(LAPTOP_SILENT)
+        }
+    }
+
     /** Puts the words in the composer; the user sends, and can add what went wrong first. */
     fun tryAgain() {
         followText.value = TRY_AGAIN
+    }
+
+    // ── approving a job ───────────────────────────────────────────────────────
+
+    /** What the laptop said approving this job would do; null until it answered. */
+    val approvePreview = MutableStateFlow<Pair<String, DevApprovePreview>?>(null)
+
+    /** Asks the laptop what approving [job] would do, for the dialog to show before anything is committed. */
+    fun askApprove(job: DevJob) = whileBusy {
+        approvePreview.value = null
+        when (val reply = repo.approvePreview(job)) {
+            is DevReply.Ok -> approvePreview.value = job.id to reply.value
+            is DevReply.Refused -> message("The laptop said no: ${reply.detail}")
+            is DevReply.Unreachable -> message(LAPTOP_SILENT)
+        }
+    }
+
+    /** Approves the job: the laptop commits its work and pushes it. */
+    fun approveJob(job: DevJob, note: String) = whileBusy {
+        when (val reply = repo.approve(job, note, start.packageName)) {
+            is DevReply.Ok -> {
+                approvePreview.value = null
+                message("Approved — the laptop is committing and pushing it")
+                refreshOnce()                                  // the commit job shows under this one at once
+            }
+            is DevReply.Refused -> message("The laptop said no: ${reply.detail}")
+            is DevReply.Unreachable -> message(LAPTOP_SILENT)
+        }
     }
 
     // ── linking an app to a project ───────────────────────────────────────────
@@ -330,6 +394,9 @@ class DevPopupViewModel(val repo: DevRepository, val start: DevStart) : ViewMode
             }
         }
     }
+
+    /** A line for the popup's snackbar, from anywhere. */
+    fun announce(text: String) = message(text)
 
     private fun message(text: String) {
         if (text.isNotBlank()) _messages.tryEmit(text)

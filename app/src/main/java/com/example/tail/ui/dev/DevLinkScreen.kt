@@ -139,7 +139,7 @@ private fun DevCandidateRow(candidate: DevCandidate, packageName: String, enable
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             if (!candidate.git) {
-                Text("Not a git repository yet — jobs are refused until it has `git init`.", style = MaterialTheme.typography.bodySmall, color = DevFailed)
+                Text("No git yet — jobs still run, but nothing can be undone from the phone. Asking for git to be set up is a feature like any other.", style = MaterialTheme.typography.bodySmall, color = DevQueued)
             }
         }
         // the one whose Gradle files declare this app's application id is the one to pick
@@ -166,6 +166,9 @@ private fun DevProjectRow(project: DevProject, enabled: Boolean, onClick: () -> 
             )
             project.reason?.takeIf { !project.available }?.let { reason ->
                 Text(reason, style = MaterialTheme.typography.bodySmall, color = DevFailed)
+            }
+            if (project.available && !project.git) {
+                Text("No git yet — jobs still run, but nothing can be undone from the phone.", style = MaterialTheme.typography.bodySmall, color = DevQueued)
             }
             if (project.applicationIds.isNotEmpty()) {
                 Text(

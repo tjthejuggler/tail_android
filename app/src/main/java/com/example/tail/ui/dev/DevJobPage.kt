@@ -14,6 +14,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -23,6 +25,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -38,12 +41,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.tail.data.debug.OWN_PACKAGE
+import com.example.tail.data.debug.DevApprovalStand
+import com.example.tail.data.debug.DevApprovals
 import com.example.tail.data.debug.DevFormat
 import com.example.tail.data.debug.DevItemJson
 import com.example.tail.data.debug.DevJob
@@ -69,6 +76,14 @@ fun DevJobPage(vm: DevPopupViewModel, id: String) {
     val page = remember(history, details, id) { vm.jobKnown(id)?.let(vm::pageOf) }
     var showPrompt by remember { mutableStateOf(false) }
     var confirmCancel by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+    var confirmDelete by remember { mutableStateOf(false) }
+    var revertToo by remember { mutableStateOf(false) }
+    val deleteAsk by vm.deletePreview.collectAsState()
+    val deletePlan = deleteAsk?.takeIf { it.first == id }?.second
+    var confirmApprove by remember { mutableStateOf(false) }
+    val approveAsk by vm.approvePreview.collectAsState()
+    val approvePlan = approveAsk?.takeIf { it.first == id }?.second
     val followFocus = remember { FocusRequester() }
 
     // "Try again" puts its words in the composer and brings the keyboard up to add to them
@@ -78,7 +93,11 @@ fun DevJobPage(vm: DevPopupViewModel, id: String) {
 
     Column(Modifier.fillMaxSize()) {
         DevSubHeader(
-            title = if (job?.isFollowUp == true) "Follow-up" else "Job",
+            title = when {
+                job?.isCommit == true -> "Approval"
+                job?.isFollowUp == true -> "Follow-up"
+                else -> "Job"
+            },
             subtitle = job?.let(::devJobSubtitle).orEmpty(),
             onBack = { vm.back() }
         ) {
@@ -93,6 +112,12 @@ fun DevJobPage(vm: DevPopupViewModel, id: String) {
         if (job == null) {
             DevEmpty("Not read yet", "The laptop has not said anything about this job. It will show here when the laptop is on.")
             return
+        }
+        // where its work stands on the way to the remote — from git, by the bridge's reading
+        val stand = remember(job, history) { DevApprovals.stand(job, history) }
+        val commitJob = remember(stand, history) {
+            (stand as? DevApprovalStand.Approved)?.approval?.job?.takeIf { it.isNotBlank() }
+                ?.let { commitId -> history.firstOrNull { it.id == commitId } }
         }
 
         Column(
@@ -153,8 +178,33 @@ fun DevJobPage(vm: DevPopupViewModel, id: String) {
                         ) { Text("Cancel job") }
                     }
                 } else {
-                    Button(onClick = { vm.tryAgain() }) { Text("Try again") }
+                    // an approval is not a conversation: no "Try again" on a commit job
+                    if (!job.isCommit) {
+                        Button(onClick = { vm.tryAgain() }) { Text("Try again") }
+                        // the laptop is asked first what this would commit and push
+                        if (stand is DevApprovalStand.Ready || stand is DevApprovalStand.Stopped) {
+                            OutlinedButton(
+                                onClick = { confirmApprove = true; vm.askApprove(job) },
+                                enabled = !busy,
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = DevApproved)
+                            ) { Text(if (stand is DevApprovalStand.Stopped) "Approve again" else "Approve") }
+                        }
+                    }
+                    // the record goes for good; the laptop is asked first what this would do
+                    OutlinedButton(
+                        onClick = { revertToo = false; confirmDelete = true; vm.askDelete(job) },
+                        enabled = !busy
+                    ) {
+                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text("Delete")
+                    }
                 }
+            }
+
+            if (!job.isCommit) {
+                Spacer(Modifier.size(4.dp))
+                DevApprovalLine(stand, commitJob)
             }
 
             // ── what was asked ────────────────────────────────────────────────
@@ -184,19 +234,35 @@ fun DevJobPage(vm: DevPopupViewModel, id: String) {
                 DevHint("No reply was written.")
             }
 
+            // ── what git reported, on an approval ────────────────────────────
+            if (job.isCommit) DevCommitReport(job, history)
+
             page?.prompt?.takeIf { it.isNotBlank() }?.let { prompt ->
                 Spacer(Modifier.size(6.dp))
-                TextButton(onClick = { showPrompt = !showPrompt }) {
-                    Text(if (showPrompt) "Hide the exact prompt" else "Show the exact prompt")
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { showPrompt = !showPrompt }) {
+                        Text(if (showPrompt) "Hide the exact prompt" else "Show the exact prompt")
+                    }
+                    TextButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(prompt))
+                            vm.announce("Prompt copied")
+                        }
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text("Copy prompt")
+                    }
                 }
                 if (showPrompt) DevMonoBlock(prompt, MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
             // ── follow-ups ────────────────────────────────────────────────────
-            DevSection("Follow-ups")
-            val followUps = history.filter { it.parentId == id }.map(vm.repo::newest)
+            val filed = history.filter { it.parentId == id }
+            DevSection(if (filed.any { it.isCommit }) "Follow-ups & approvals" else "Follow-ups")
+            val followUps = filed.map(vm.repo::newest)
             if (followUps.isEmpty()) {
-                DevHint("None yet. Send one below.")
+                DevHint(if (job.isCommit) "None." else "None yet. Send one below.")
             }
             for (followUp in followUps) {
                 DevJobRow(followUp, now, nested = true, onClick = { vm.openJob(followUp.id) })
@@ -204,34 +270,96 @@ fun DevJobPage(vm: DevPopupViewModel, id: String) {
             Spacer(Modifier.size(12.dp))
         }
 
-        // ── the follow-up composer ───────────────────────────────────────────
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
-            OutlinedTextField(
-                value = follow,
-                onValueChange = { vm.followText.value = it.take(DevItemJson.MAX_TEXT) },
-                modifier = Modifier.fillMaxWidth().focusRequester(followFocus),
-                placeholder = { Text("Tell the agent what to change…") },
-                minLines = 1,
-                maxLines = 5,
-                shape = RoundedCornerShape(14.dp)
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                DevHint(
-                    when (job.state) {
-                        DevJobState.RUNNING -> "Delivered when this run finishes."
-                        DevJobState.QUEUED -> "Added to this job before it starts."
-                        else -> "Continues this conversation: the agent keeps what it learned."
-                    },
-                    Modifier.weight(1f)
+        // ── the follow-up composer (none on an approval: it is not a conversation) ──
+        if (!job.isCommit) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                OutlinedTextField(
+                    value = follow,
+                    onValueChange = { vm.followText.value = it.take(DevItemJson.MAX_TEXT) },
+                    modifier = Modifier.fillMaxWidth().focusRequester(followFocus),
+                    placeholder = { Text("Tell the agent what to change…") },
+                    minLines = 1,
+                    maxLines = 5,
+                    shape = RoundedCornerShape(14.dp)
                 )
-                Spacer(Modifier.size(8.dp))
-                Button(onClick = { vm.sendFollowUp(job) }, enabled = follow.isNotBlank()) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.size(6.dp))
-                    Text("Follow up")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    DevHint(
+                        when (job.state) {
+                            DevJobState.RUNNING -> "Delivered when this run finishes."
+                            DevJobState.QUEUED -> "Added to this job before it starts."
+                            else -> "Continues this conversation: the agent keeps what it learned."
+                        },
+                        Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    Button(onClick = { vm.sendFollowUp(job) }, enabled = follow.isNotBlank()) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text("Follow up")
+                    }
                 }
             }
         }
+    }
+
+    if (confirmDelete && job != null) {
+        val plan = deletePlan
+        val canDelete = plan?.canDelete == true
+        val revert = revertToo && plan?.canRevert == true
+        DevConfirmDialog(
+            title = "Delete this job?",
+            body = when {
+                plan == null -> if (busy) "Asking the laptop what this would do…" else DevPopupViewModel.LAPTOP_SILENT
+                !canDelete -> "Not yet: ${plan.reason}"
+                else -> "Its record leaves the history for good" +
+                    (if (job.children.isNotEmpty()) ", with the ${job.children.size} follow-up(s) and approval(s) filed on it" else "") +
+                    ". The agent's own session stays on the laptop."
+            },
+            confirmLabel = if (revert) "Delete and revert" else "Delete",
+            onConfirm = { confirmDelete = false; if (canDelete) vm.deleteJob(job, revert) },
+            onDismiss = { confirmDelete = false },
+            extra = plan?.takeIf { it.canDelete }?.let { p ->
+                {
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = revert,
+                                onCheckedChange = { revertToo = it },
+                                enabled = p.canRevert
+                            )
+                            Text(
+                                if (p.canRevert) "Also revert its changes" else "Its changes cannot be reverted here",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                        Text(
+                            when {
+                                !p.canRevert -> p.revertReason.orEmpty()
+                                p.count == 0 -> "Nothing differs from how the project was before this job."
+                                else -> "${p.count} file${if (p.count == 1) "" else "s"} go back to how they were " +
+                                    "before the job — its work, and anything changed since, your own edits included."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (p.canRevert && p.count > 0) {
+                            Spacer(Modifier.size(6.dp))
+                            Text(
+                                (p.files + if (p.more > 0) listOf("… and ${p.more} more") else emptyList())
+                                    .joinToString("\n"),
+                                fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 15.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 12.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    if (confirmApprove && job != null) {
+        DevApproveDialog(vm, job, approvePlan, busy, onDismiss = { confirmApprove = false })
     }
 
     if (confirmCancel) {

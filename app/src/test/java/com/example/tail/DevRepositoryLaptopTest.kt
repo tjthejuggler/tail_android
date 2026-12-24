@@ -109,6 +109,96 @@ class DevRepositoryLaptopTest : DevRepositoryHarness() {
     }
 
     @Test
+    fun `deleting asks the laptop first, then forgets what it says went`() {
+        open()
+        api.answer = { call -> DevReply.Unreachable("off") }
+        val done = DevJob("job-1", "tail", "[BUG] Fix it", DevJobState.DONE)
+        assertEquals(DevReply.Unreachable("off"), runBlocking { repo.deletePreview(done) })
+        assertFalse(api.calls.any { it is Call.Delete })                        // nothing is deleted blind
+
+        api.answer = { call ->
+            when (call) {
+                is Call.DeletePreview -> DevReply.Ok("""{"can_delete": true, "can_revert": true, "files": [], "more": 0, "count": 0}""")
+                is Call.Delete -> DevReply.Ok("""{"deleted": ["job-1", "job-2"], "reverted": 0, "paths": []}""")
+                is Call.History -> DevReply.Ok(list(job("job-1", "done"), job("job-2", "done")))
+                else -> DevReply.Unreachable("x")
+            }
+        }
+        assertTrue(runBlocking { repo.refresh("tail") })
+        assertTrue((runBlocking { repo.deletePreview(done) } as DevReply.Ok).value.canRevert)
+        val delete = api.calls.last { it is Call.DeletePreview }
+        assertEquals("job-1", (delete as Call.DeletePreview).jobId)
+
+        val reply = runBlocking { repo.delete(done, revert = true) }
+        assertEquals(0, (reply as DevReply.Ok).value.reverted)
+        assertEquals(listOf("job-1", "job-2"), reply.value.deleted)
+        assertTrue((api.calls.single { it is Call.Delete } as Call.Delete).revert)
+        assertEquals(emptyList<DevJob>(), repo.jobs.value["tail"])              // gone here at once
+
+        api.answer = { DevReply.Refused(400, "wait until this job has finished — it is running") }
+        assertEquals(DevReply.Refused(400, "wait until this job has finished — it is running"),
+                     runBlocking { repo.delete(done, revert = false) })
+    }
+
+    @Test
+    fun `approving asks what it would do first, and a tap repeated unanswered is the same request`() {
+        open()
+        val done = DevJob("job-1", "tail", "[BUG] Fix it", DevJobState.DONE, hasSnapshot = true)
+        api.answer = { DevReply.Unreachable("off") }
+        assertEquals(DevReply.Unreachable("off"), runBlocking { repo.approvePreview(done) })  // asked first, never blind
+        assertFalse(api.calls.any { it is Call.Approve })
+
+        val commitJob = """{"id": "c1", "project": "tail", "title": "Commit and push approved work: [BUG] Fix it", "kind": "commit",
+                            "parent_id": "job-1", "state": "queued", "reply": null}"""
+        api.answer = { call ->
+            when (call) {
+                is Call.ApprovePreview -> DevReply.Ok(
+                    """{"can_approve": true, "reason": null, "jobs": [], "files": [], "more": 0, "pending": 3,
+                        "unpushed": 1, "branch": "main", "upstream": "origin/main", "remote": "origin", "warnings": []}"""
+                )
+                is Call.Approve -> DevReply.Ok(commitJob)
+                else -> DevReply.Unreachable("x")
+            }
+        }
+        val preview = (runBlocking { repo.approvePreview(done) } as DevReply.Ok).value
+        assertTrue(preview.canApprove && !preview.pushOnly)
+        assertEquals("job-1", (api.calls.last() as Call.ApprovePreview).jobId)
+
+        val filed = (runBlocking { repo.approve(done, "  ship it  ", OWN_PACKAGE) } as DevReply.Ok).value
+        assertEquals("c1", filed.id)
+        assertTrue(filed.isCommit)
+        assertEquals(DevJobState.QUEUED, repo.details.value["c1"]!!.job.state)   // kept at once: its page opens
+        val sent = api.calls.last() as Call.Approve
+        assertEquals("job-1", sent.jobId)
+        assertEquals("ship it", sent.note)
+        assertEquals(OWN_PACKAGE, sent.appPackage)
+        assertEquals("1.0, installed 2026-12-22 07:30", sent.appVersion)
+        assertEquals("id1", sent.requestId)
+
+        // a tap the laptop never answered: the same request again, so the laptop answers with the
+        // commit job it already made — were the first one to have landed — and not a second one
+        api.answer = { DevReply.Unreachable("off") }
+        assertEquals(DevReply.Unreachable("off"), runBlocking { repo.approve(done, "", OWN_PACKAGE) })
+        assertEquals("id2", (api.calls.last() as Call.Approve).requestId)
+        assertEquals(DevReply.Unreachable("off"), runBlocking { repo.approve(done, "", OWN_PACKAGE) })
+        assertEquals("id2", (api.calls.last() as Call.Approve).requestId)
+        // answered — refused, here — so what comes next is a new request
+        val reason = DevReply.Refused(400, "this work is already approved")
+        api.answer = { reason }
+        assertEquals(reason, runBlocking { repo.approve(done, "", OWN_PACKAGE) })
+        assertEquals("id2", (api.calls.last() as Call.Approve).requestId)
+        api.answer = { DevReply.Unreachable("off") }
+        runBlocking { repo.approve(done, "", OWN_PACKAGE) }
+        assertEquals("id3", (api.calls.last() as Call.Approve).requestId)
+
+        // an answer that is not a job is no approval, and a preview that cannot be read is refused
+        api.answer = { DevReply.Ok("""{"detail": "odd"}""") }
+        assertEquals(DevReply.Refused(200, DevRepository.UNEXPECTED), runBlocking { repo.approve(done, "", OWN_PACKAGE) })
+        api.answer = { DevReply.Ok("not json") }
+        assertEquals(DevReply.Refused(200, DevRepository.UNEXPECTED), runBlocking { repo.approvePreview(done) })
+    }
+
+    @Test
     fun `projects and links come from the laptop and are kept`() {
         open()
         assertEquals(DevProjectsView.OFFLINE, repo.projects.value)

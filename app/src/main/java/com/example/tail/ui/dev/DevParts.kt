@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.SharedFlow
 
 // The dev tools' own palette, as the debug bubble always had it: one colour per idea.
 internal val DevBug = Color(0xFFEF5350)
+internal val DevApproved = Color(0xFFBA68C8)       // work approved from the phone, and the commit job that lands it
 internal val DevFeature = Color(0xFF66BB6A)
 internal val DevNote = Color(0xFF4DD0E1)
 internal val DevQueued = Color(0xFFFFB74D)
@@ -53,17 +54,19 @@ fun devItemTypeColor(type: DevItemType): Color = when (type) {
     DevItemType.NOTE -> DevNote
 }
 
-/** `bug`, `feature`, `followup` as the bridge spells them. */
+/** `bug`, `feature`, `followup`, `approval` as the bridge spells them. */
 fun devNoteTypeLabel(type: String?): String? = when (type?.lowercase()) {
     "bug" -> "Bug"
     "feature" -> "Feature"
     "followup", "note" -> "Follow-up"
+    "approval" -> "Approval"
     else -> null
 }
 
 fun devNoteTypeColor(type: String?): Color = when (type?.lowercase()) {
     "bug" -> DevBug
     "feature" -> DevFeature
+    "approval" -> DevApproved
     else -> DevNote
 }
 
@@ -182,24 +185,35 @@ fun DevBanner(text: String, color: Color, modifier: Modifier = Modifier) {
     )
 }
 
-/** For an action that cannot be taken back. */
+/**
+ * For an action that cannot be taken back. [extra] goes under the body: a choice the dialog offers.
+ * The confirm button is red and the way out says "Keep it" — unless the action is not a
+ * deletion ([confirmColor], [dismissLabel]).
+ */
 @Composable
 fun DevConfirmDialog(
     title: String,
     body: String,
     confirmLabel: String,
     onConfirm: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    extra: (@Composable () -> Unit)? = null,
+    confirmColor: Color = DevFailed,
+    dismissLabel: String = "Keep it"
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
-        text = { Text(body) },
-        confirmButton = { TextButton(onClick = { onDismiss(); onConfirm() }) { Text(confirmLabel, color = DevFailed) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Keep it") } }
+        text = {
+            Column {
+                Text(body)
+                extra?.let { Spacer(Modifier.size(12.dp)); it() }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onDismiss(); onConfirm() }) { Text(confirmLabel, color = confirmColor) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(dismissLabel) } }
     )
 }
-
 /** The latest of [messages], shown at the bottom of the sheet for a few seconds. */
 @Composable
 fun DevAnnouncement(messages: SharedFlow<String>, modifier: Modifier = Modifier) {

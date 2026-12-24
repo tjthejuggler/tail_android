@@ -118,6 +118,29 @@ class DevCache(load: () -> String, private val save: (String) -> Unit) {
         flush()
     }
 
+    /**
+     * Jobs deleted on the laptop are gone here too: out of their project's
+     * history and off the pages — and with them every follow-up filed on them.
+     */
+    @Synchronized
+    fun forget(jobIds: Collection<String>) {
+        val gone = jobIds.toSet()
+        jobsRaw = LinkedHashMap(jobsRaw.mapValues { (_, raw) ->
+            JSONArray().apply { kept(raw, gone).forEach { put(it) } }.toString()
+        })
+        detailsRaw = LinkedHashMap(detailsRaw.filterKeys { it !in gone })
+        detailsAt = HashMap(detailsAt).also { at -> gone.forEach(at::remove) }
+        publish()
+        flush()
+    }
+
+    /** The entries of a stored list that are not among [gone], in order. */
+    private fun kept(raw: String, gone: Set<String>): List<JSONObject> {
+        val array = JSONArray(raw)
+        return (0 until array.length()).mapNotNull { array.optJSONObject(it) }
+            .filterNot { it.stringOrEmpty("id") in gone }
+    }
+
     private fun publish() {
         _projects.value = projectsRaw?.let { DevJobJson.parseProjects(it) } ?: DevProjectsView.OFFLINE
         _jobs.value = jobsRaw.mapValues { DevJobJson.parseList(it.value) ?: emptyList() }

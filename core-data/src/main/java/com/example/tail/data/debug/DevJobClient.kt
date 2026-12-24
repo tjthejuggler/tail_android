@@ -31,6 +31,18 @@ interface DevApi {
     /** `GET dev/jobs/{id}`: one job whole. */
     suspend fun detail(jobId: String): DevReply<String>
 
+    /** `GET dev/jobs/{id}/delete`: what deleting a finished job would do. */
+    suspend fun deletePreview(jobId: String): DevReply<String>
+
+    /** `DELETE dev/jobs/{id}`, with `?revert=true` to put the working tree back first. */
+    suspend fun delete(jobId: String, revert: Boolean): DevReply<String>
+
+    /** `GET dev/jobs/{id}/approve`: what approving a finished job would commit and push — and why not, when it cannot. */
+    suspend fun approvePreview(jobId: String): DevReply<String>
+
+    /** `POST dev/jobs/{id}/approve`: the laptop commits the job's work and pushes it; the answer is the commit job. */
+    suspend fun approve(jobId: String, requestId: String, note: String, appPackage: String, appVersion: String?): DevReply<String>
+
     /** `GET dev/projects`: the projects, their apps, and the unregistered ones. */
     suspend fun projects(): DevReply<String>
 
@@ -59,6 +71,10 @@ class DevJobClient(private val context: Context) : DevApi {
             "the laptop bridge is not configured (Garmin proxy URL and app token in Settings)"
         const val NO_ANSWER = "the laptop did not answer (off, asleep, or off the network)"
         const val CANNOT_RUN = "the laptop cannot run jobs right now"
+
+        /** The approve preview asks the remote from the laptop first (a `git fetch`, capped at 12 s
+         *  on the bridge) — longer than most calls, so it gets longer to answer than the rest. */
+        const val PREVIEW_TIMEOUT_MS = 40_000
     }
 
     private val http = BridgeClient()
@@ -75,6 +91,16 @@ class DevJobClient(private val context: Context) : DevApi {
 
     override suspend fun detail(jobId: String) = get("dev/jobs/${enc(jobId)}")
 
+    override suspend fun deletePreview(jobId: String) = get("dev/jobs/${enc(jobId)}/delete")
+
+    override suspend fun delete(jobId: String, revert: Boolean) =
+        call("DELETE", "dev/jobs/${enc(jobId)}" + if (revert) "?revert=true" else "")
+
+    override suspend fun approvePreview(jobId: String) = call("GET", "dev/jobs/${enc(jobId)}/approve", slow = true)
+
+    override suspend fun approve(jobId: String, requestId: String, note: String, appPackage: String, appVersion: String?) =
+        post("dev/jobs/${enc(jobId)}/approve", DevJobJson.approveBody(requestId, note, appPackage, appVersion))
+
     override suspend fun projects() = get("dev/projects")
 
     override suspend fun link(packageName: String, project: String?, directory: String?) =
@@ -88,12 +114,15 @@ class DevJobClient(private val context: Context) : DevApi {
 
     private suspend fun post(path: String, body: JSONObject) = call("POST", path, body.toString())
 
-    private suspend fun call(method: String, path: String, body: String? = null): DevReply<String> {
+    private suspend fun call(method: String, path: String, body: String? = null, slow: Boolean = false): DevReply<String> {
         val settings = SettingsRepository(context).settingsFlow.first()
         val (url, token) = bridgeConnectionFrom(settings.garminProxyUrl, settings.garminAppToken)
             ?: return DevReply.Unreachable(NOT_CONFIGURED)
-        val (status, text) = http.request(url, token, method, path, body)
-            ?: return DevReply.Unreachable(NO_ANSWER)
+        val (status, text) = (if (slow) {
+            http.request(url, token, method, path, body, readTimeoutMs = PREVIEW_TIMEOUT_MS)
+        } else {
+            http.request(url, token, method, path, body)
+        }) ?: return DevReply.Unreachable(NO_ANSWER)
         return answered(status, text)
     }
 

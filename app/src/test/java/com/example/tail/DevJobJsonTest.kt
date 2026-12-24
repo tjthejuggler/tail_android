@@ -1,8 +1,12 @@
 package com.example.tail
 
+import com.example.tail.data.debug.DevApproval
+import com.example.tail.data.debug.DevApproveFile
+import com.example.tail.data.debug.DevCommit
 import com.example.tail.data.debug.DevJobJson
 import com.example.tail.data.debug.DevJobState
 import com.example.tail.data.debug.DevItemType
+import com.example.tail.data.debug.DevDeleteResult
 import com.example.tail.data.debug.DevItem
 import com.example.tail.data.debug.DevItemJson
 import com.example.tail.data.debug.DevProjectsView
@@ -190,7 +194,7 @@ class DevJobJsonTest {
             "application_ids": ["com.example.tail"], "available": true, "reason": null, "active": {"running": 1, "queued": 2}},
            {"name": "wags", "directory": "/home/twain/Projects/wags", "packages": [],
             "application_ids": ["com.example.wags"], "available": false,
-            "reason": "not a git repository yet — jobs are refused until it has `git init`",
+            "reason": "the checkout is missing on this machine: /home/twain/Projects/wags", "git": false,
             "active": {"running": 0, "queued": 0}}],
          "candidates": [
            {"directory": "/home/twain/AndroidStudioProjects/pack", "name": "pack", "application_ids": ["com.example.pack"], "git": true},
@@ -208,12 +212,175 @@ class DevJobJsonTest {
         assertEquals(2, tail.queued)
         assertTrue(tail.available)
         assertEquals("wags", wags.name)
-        assertFalse(wags.available)
-        assertTrue(wags.reason!!.startsWith("not a git repository"))
+        assertFalse(wags.available)                       // only a missing checkout refuses a project
+        assertTrue(wags.reason!!.startsWith("the checkout is missing"))
+        assertFalse(wags.git)                             // no git is a note, not a refusal
+        assertTrue(tail.git)
         assertEquals(listOf("pack", "SleepTool"), view.candidates.map { it.name })
         assertFalse(view.candidates[1].git)
         // back into the bridge's shape, and out again: what the phone caches reads the same
         assertEquals(view, DevJobJson.parseProjects(DevJobJson.encodeProjects(view)))
+    }
+
+    @Test
+    fun `a delete preview says what can be done, what cannot, and which files go back`() {
+        val json = """
+            {"job": "j1", "can_delete": true, "reason": null, "can_revert": true, "revert_reason": null,
+             "files": ["app/a.kt", "app/b.kt"], "more": 3, "count": 5}
+        """.trimIndent()
+        val view = DevJobJson.parseDeletePreview(json)!!
+        assertTrue(view.canDelete)
+        assertTrue(view.canRevert)
+        assertEquals(listOf("app/a.kt", "app/b.kt"), view.files)
+        assertEquals(3, view.more)
+        assertEquals(5, view.count)
+
+        val blocked = DevJobJson.parseDeletePreview("""{"can_delete": true, "can_revert": false, "revert_reason": "later jobs"}""")!!
+        assertTrue(blocked.canDelete)
+        assertFalse(blocked.canRevert)
+        assertEquals("later jobs", blocked.revertReason)
+        assertEquals(0, blocked.count)
+        assertNull(DevJobJson.parseDeletePreview("not json"))
+        assertNull(DevJobJson.parseDeletePreview(null))
+    }
+
+    @Test
+    fun `a delete answer names what went and how much was reverted`() {
+        val undone = DevJobJson.parseDeleteResult(JSONObject("""{"deleted": ["j1", "j2"], "reverted": 4, "paths": []}"""))!!
+        assertEquals(listOf("j1", "j2"), undone.deleted)
+        assertEquals(4, undone.reverted)
+        val kept = DevJobJson.parseDeleteResult(JSONObject("""{"deleted": ["j1"], "reverted": null}"""))!!
+        assertEquals(listOf("j1"), kept.deleted)
+        assertNull(kept.reverted)
+        assertNull(DevJobJson.parseDeleteResult(JSONObject("""{"deleted": "j1"}""")))
+    }
+
+    // ── approving ────────────────────────────────────────────────────────────
+
+    @Test
+    fun `an approve body carries the request id, the note and the app`() {
+        val body = DevJobJson.approveBody("req-1", "  ship it  ", appPackage = OWN_PACKAGE, appVersion = "1.0")
+        assertEquals("req-1", body.getString("request_id"))
+        assertEquals("ship it", body.getString("note"))
+        assertEquals(OWN_PACKAGE, body.getString("app_package"))
+        assertEquals("1.0", body.getString("app_version"))
+        val bare = DevJobJson.approveBody("req-2", "   ", OWN_PACKAGE, null)
+        assertFalse(bare.has("note"))                                // nothing typed is nothing sent
+        assertFalse(bare.has("app_version"))
+    }
+
+    @Test
+    fun `a job says whether its work is approved, and a commit job what git reported`() {
+        val done = DevJobJson.parseJob(JSONObject(running).put("state", "done"))!!
+        assertTrue(done.hasSnapshot)
+        assertNull(done.approved)
+        assertTrue(done.approves.isEmpty())
+        assertNull(done.commit)
+        assertFalse(done.isCommit)
+        assertEquals("job", done.children.single().kind)              // a view from before approvals existed
+
+        val approved = DevJobJson.parseJob(
+            JSONObject(running).put("state", "done").put(
+                "approved", JSONObject().put("job", "c9").put("at", "2026-12-22T10:00:00+00:00").put("sha", "abc1234")
+            )
+        )!!
+        assertEquals(DevApproval("c9", "2026-12-22T10:00:00+00:00", "abc1234"), approved.approved)
+
+        val landed = DevJobJson.parseJob(
+            JSONObject("""{"id": "c9", "project": "tail", "title": "Commit and push approved work: [BUG] The watch icon", "kind": "commit",
+                "parent_id": "20261222T090000Z-ab12cd", "state": "done", "snapshot": null,
+                "approves": ["20261222T090000Z-ab12cd", "b2"],
+                "commit": {"sha": "abc1234", "subject": "phone: the watch icon", "new_commits": 1, "branch": "main",
+                           "upstream": "origin/main", "pushed": true, "extra": [], "staged": []}}"""
+        ))!!
+        assertTrue(landed.isCommit)
+        assertTrue(landed.isFollowUp)                                // filed on the job it approves: under it in the history
+        assertFalse(landed.hasSnapshot)
+        assertEquals(listOf("20261222T090000Z-ab12cd", "b2"), landed.approves)
+        assertEquals(
+            DevCommit(sha = "abc1234", subject = "phone: the watch icon", newCommits = 1, branch = "main",
+                      upstream = "origin/main", pushed = true),
+            landed.commit
+        )
+
+        val stopped = DevJobJson.parseJob(
+            JSONObject("""{"id": "c9", "state": "failed", "kind": "commit", "parent_id": "a", "snapshot": null,
+                "commit": {"sha": null, "new_commits": 0, "pushed": false, "staged": ["app/a.kt"]}}"""
+        ))!!
+        val commit = stopped.commit!!
+        assertNull(commit.sha)
+        assertEquals(false, commit.pushed)                           // read, and: not on the remote
+        assertEquals(listOf("app/a.kt"), commit.staged)
+
+        // a job's children say which of them is an approval, and which is approved
+        val parent = DevJobJson.parseJob(
+            JSONObject("""{"id": "a", "state": "done", "snapshot": {"sha": "00"},
+                "children": [{"id": "c9", "title": "Commit and push approved work: [BUG] x", "state": "running", "kind": "commit"},
+                             {"id": "f1", "title": "↳ and more", "state": "done", "kind": "followup",
+                              "approved": {"job": "c9", "sha": "abc1234"}}]}"""
+        ))!!
+        val (approval, follow) = parent.children
+        assertTrue(approval.isCommit && approval.isActive)
+        assertFalse(follow.isCommit)
+        assertEquals("c9", follow.approved!!.job)
+    }
+
+    @Test
+    fun `an approval of the wrong shape reads as none, never an exception`() {
+        val job = DevJobJson.parseJob(
+            JSONObject("""{"id": "a", "state": "done", "approved": "nope", "commit": 5, "approves": "x", "snapshot": {"sha": ""}}"""
+        ))!!
+        assertNull(job.approved)
+        assertNull(job.commit)
+        assertTrue(job.approves.isEmpty())
+        assertFalse(job.hasSnapshot)
+        assertFalse(DevJobJson.parseJob(JSONObject("""{"id": "a", "state": "done", "snapshot": null}"""))!!.hasSnapshot)
+    }
+
+    @Test
+    fun `an approve preview says what would be committed and pushed, or why not`() {
+        val json = """
+            {"job": "j1", "project": "tail", "approved": null, "can_approve": true, "reason": null,
+             "jobs": [{"id": "j1", "title": "[BUG] Fix it", "state": "done"}, {"id": "j2", "title": "[BUG] Also", "state": "failed"}],
+             "files": [{"path": "app/a.kt", "status": "M", "add": 12, "del": 3}, {"path": "app/new.kt", "status": "A", "add": 40, "del": 0}],
+             "more": 4, "pending": 6, "unpushed": 2, "remote_ahead": 0, "branch": "main", "upstream": "origin/main",
+             "remote": "origin", "repo": true,
+             "warnings": ["2 of these files already held edits of your own, uncommitted before the job (app/a.kt) — each is committed whole, those edits with it"]}
+        """.trimIndent()
+        val view = DevJobJson.parseApprovePreview(json)!!
+        assertTrue(view.canApprove)
+        assertNull(view.reason)
+        assertFalse(view.pushOnly)
+        assertEquals(6, view.pending)
+        assertEquals(2, view.unpushed)
+        assertEquals(4, view.more)
+        assertEquals("main", view.branch)
+        assertEquals("origin/main", view.upstream)
+        assertEquals(listOf("j1", "j2"), view.jobs.map { it.id })
+        assertEquals(listOf("failed"), view.jobs.map { it.state }.drop(1))
+        assertEquals(DevApproveFile("app/a.kt", "M", 12, 3), view.files.first())
+        assertEquals(1, view.warnings.size)
+
+        val pushOnly = DevJobJson.parseApprovePreview("""{"can_approve": true, "pending": 0, "unpushed": 1, "upstream": "origin/main"}""")!!
+        assertTrue(pushOnly.pushOnly)
+        assertEquals(1, pushOnly.unpushed)
+
+        // a project without a remote: committed, and `unpushed` is not a number there
+        val local = DevJobJson.parseApprovePreview(
+            """{"can_approve": true, "pending": 3, "unpushed": null, "remote": null, "branch": "main",
+                "warnings": ["the repository has no remote: the commit stays on this laptop"]}"""
+        )!!
+        assertFalse(local.pushOnly)
+        assertNull(local.unpushed)
+        assertNull(local.remote)
+
+        val blocked = DevJobJson.parseApprovePreview("""{"can_approve": false, "reason": "wait until this job has finished — it is running"}""")!!
+        assertFalse(blocked.canApprove)
+        assertEquals("wait until this job has finished — it is running", blocked.reason)
+
+        assertNull(DevJobJson.parseApprovePreview("""{"detail": "unknown job"}"""))
+        assertNull(DevJobJson.parseApprovePreview("not json"))
+        assertNull(DevJobJson.parseApprovePreview(null))
     }
 
     @Test

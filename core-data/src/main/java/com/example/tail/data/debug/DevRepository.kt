@@ -97,6 +97,9 @@ class DevRepository(
     /** Items open in the editor right now: not sent, whatever their retry clock says. */
     private val held: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
+    /** Job id → the request id its last approval was sent under, while that has not been answered. */
+    private val approvalIds = ConcurrentHashMap<String, String>()
+
     private val outbox: Job
 
     private val _connection = MutableStateFlow<DevConnection>(DevConnection.Unknown)
@@ -361,6 +364,75 @@ class DevRepository(
         refresh(job.project)                               // the new state at once, either way
         return reply is DevReply.Ok
     }
+
+    /** What deleting a finished job would do — and why not, when it cannot. */
+    suspend fun deletePreview(job: DevJob): DevReply<DevDeletePreview> {
+        val reply = api.deletePreview(job.id)
+        noteConnection(reply)
+        return when (reply) {
+            is DevReply.Ok -> DevJobJson.parseDeletePreview(reply.value)?.let { DevReply.Ok(it) }
+                ?: DevReply.Refused(200, UNEXPECTED)
+            is DevReply.Refused -> reply
+            is DevReply.Unreachable -> reply
+        }
+    }
+
+    /** Deletes a finished job's record; with [revert], the laptop first puts its changes back. */
+    suspend fun delete(job: DevJob, revert: Boolean): DevReply<DevDeleteResult> {
+        val reply = api.delete(job.id, revert)
+        noteConnection(reply)
+        return when (reply) {
+            is DevReply.Ok -> (try {
+                DevJobJson.parseDeleteResult(JSONObject(reply.value))
+            } catch (_: Exception) {
+                null
+            })?.also { cache.forget(it.deleted) }?.let { DevReply.Ok(it) } ?: DevReply.Refused(200, UNEXPECTED)
+            is DevReply.Refused -> reply
+            is DevReply.Unreachable -> reply
+        }
+    }
+
+    /** What approving a finished job would do — and why not, when it cannot. */
+    suspend fun approvePreview(job: DevJob): DevReply<DevApprovePreview> {
+        val reply = api.approvePreview(job.id)
+        noteConnection(reply)
+        return when (reply) {
+            is DevReply.Ok -> DevJobJson.parseApprovePreview(reply.value)?.let { DevReply.Ok(it) }
+                ?: DevReply.Refused(200, UNEXPECTED)
+            is DevReply.Refused -> reply
+            is DevReply.Unreachable -> reply
+        }
+    }
+
+    /**
+     * Approves a finished job: the laptop commits its work and pushes it. The
+     * answer is the commit job it queued — kept here at once, so its page
+     * opens even if the laptop goes silent before the next history is read.
+     * [note] goes to whoever writes the commit message; blank is none.
+     */
+    suspend fun approve(job: DevJob, note: String, appPackage: String): DevReply<DevJob> {
+        val version = appPackage.takeIf { it.isNotBlank() }?.let(installedLabel)
+        val reply = api.approve(job.id, approvalId(job.id), note.trim(), appPackage, version)
+        noteConnection(reply)
+        if (reply !is DevReply.Unreachable) approvalIds.remove(job.id)   // answered: a next approval is a new request
+        return when (reply) {
+            is DevReply.Ok -> (try {
+                DevJobJson.parseJob(JSONObject(reply.value))
+            } catch (_: Exception) {
+                null
+            })?.also { cache.putDetail(reply.value, now()) }?.let { DevReply.Ok(it) } ?: DevReply.Refused(200, UNEXPECTED)
+            is DevReply.Refused -> reply
+            is DevReply.Unreachable -> reply
+        }
+    }
+
+    /**
+     * The id of the next approval request for [jobId]. Kept for as long as
+     * the laptop has not answered, so a tap that is not sure it landed is
+     * the same request again — and the laptop answers with the commit job it
+     * already made, rather than making a second one.
+     */
+    private fun approvalId(jobId: String) = approvalIds.getOrPut(jobId) { newId() }
 
     /** True when the laptop answered `dev/projects`. */
     suspend fun refreshProjects(): Boolean {

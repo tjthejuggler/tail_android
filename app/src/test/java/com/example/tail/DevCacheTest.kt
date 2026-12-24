@@ -10,6 +10,7 @@ import com.example.tail.data.debug.OWN_PACKAGE
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -84,6 +85,44 @@ class DevCacheTest {
         assertEquals("Done.", c.merged(b)!!.job.reply)
         assertNull(c.merged(c.jobsOf("tail")[0].copy(id = "never-opened")))
         assertEquals("never-opened", c.newest(c.jobsOf("tail")[0].copy(id = "never-opened")).id)
+    }
+
+    @Test
+    fun `a job deleted on the laptop leaves the history, the pages and what was saved`() {
+        val c = cache()
+        c.putJobs("tail", list(job("a", "done"), job("b", "done"), job("a1", "done")), 10L)
+        c.putJobs("wags", list(job("w", "done", project = "wags")), 10L)
+        c.putDetail(page(job("a", "done"), "PROMPT A"), 11L)
+        c.putDetail(page(job("b", "done"), "PROMPT B"), 11L)
+
+        c.forget(listOf("a", "a1"))
+
+        assertEquals(listOf("b"), c.jobs.value["tail"]!!.map { it.id })
+        assertEquals(listOf("w"), c.jobs.value["wags"]!!.map { it.id })        // other projects untouched
+        assertEquals(setOf("b"), c.details.value.keys)
+        assertEquals(10L, c.fetchedAt.value["tail"])
+        // and it stays gone: what was saved reads back without them
+        val again = cache()
+        assertEquals(listOf("b"), again.jobs.value["tail"]!!.map { it.id })
+        assertEquals("PROMPT B", again.details.value["b"]!!.prompt)
+    }
+
+    @Test
+    fun `an approval and the commit job that made it are kept like any other job`() {
+        val first = cache()
+        val parent = JSONObject(job("a", "done")).put("snapshot", JSONObject().put("sha", "00"))
+            .put("approved", JSONObject().put("job", "c1").put("sha", "abc1234")).toString()
+        val commitJob = JSONObject(job("c1", "done")).put("kind", "commit").put("parent_id", "a").put("snapshot", JSONObject.NULL)
+            .put("commit", JSONObject().put("sha", "abc1234").put("pushed", true)).toString()
+        first.putJobs("tail", list(parent, commitJob), at = 1_000)
+        val (a, c1) = cache().jobs.value["tail"]!!
+        assertEquals("c1", a.approved!!.job)
+        assertEquals("abc1234", a.approved!!.sha)
+        assertTrue(a.hasSnapshot)
+        assertTrue(c1.isCommit)
+        assertEquals("a", c1.parentId)
+        assertEquals(true, c1.commit!!.pushed)
+        assertFalse(c1.hasSnapshot)
     }
 
     @Test

@@ -31,15 +31,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.tail.data.debug.DevApprovalBadge
+import com.example.tail.data.debug.DevApprovals
 import com.example.tail.data.debug.DevConnection
 import com.example.tail.data.debug.DevFormat
 import com.example.tail.data.debug.DevJob
+import com.example.tail.data.debug.DevJobJson
 import com.example.tail.data.debug.DevJobState
 
 /** The bridge's own title for a job: `[BUG] The watch icon`, or `↳ and the spacing` for a follow-up. */
 private val TITLE_PREFIX = Regex("^(\\[[A-Za-z]+\\]\\s*|↳\\s*)")
 
-internal fun devPlainTitle(title: String): String = title.replace(TITLE_PREFIX, "")
+/** A job's title without the bridge's decoration. A commit job's is "Commit and push approved work: …" around
+ *  the title of the job it belongs to — that job, again, with its own chip. */
+internal fun devPlainTitle(title: String): String =
+    title.removePrefix(DevJobJson.APPROVAL_TITLE).replace(TITLE_PREFIX, "")
 
 /**
  * The History tab: every job the laptop has run for this project, read
@@ -158,6 +164,11 @@ internal fun DevJobRow(job: DevJob, now: Long, nested: Boolean = false, onClick:
                     Spacer(Modifier.size(6.dp))
                 }
                 DevChip(devStateLabel(state, job.position), devStateColor(state))
+                // where its work stands, once an approval was filed: committed and pushed, or on its way
+                DevApprovals.badge(job)?.let { badge ->
+                    Spacer(Modifier.size(6.dp))
+                    DevChip(if (badge == DevApprovalBadge.APPROVED) "Approved" else "Committing", DevApproved)
+                }
                 Spacer(Modifier.weight(1f))
                 Text(
                     whenText,
