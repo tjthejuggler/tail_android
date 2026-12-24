@@ -36,8 +36,9 @@ object DevOutbox {
     fun nextWake(items: List<DevItem>, held: Set<String> = emptySet()): Long? =
         items.filter { it.status == PENDING && !it.isBlank && it.id !in held }.minOfOrNull { it.retryAt }
 
-    fun sent(item: DevItem, jobId: String, now: Long): DevItem = item.copy(
-        status = SENT, jobId = jobId, sentAt = now, lastError = null, attempts = 0, retryAt = 0L
+    /** Taken as a job on [host] — which is where everything about that job is asked from now on. */
+    fun sent(item: DevItem, jobId: String, now: Long, host: DevHost = item.host): DevItem = item.copy(
+        status = SENT, jobId = jobId, sentAt = now, lastError = null, attempts = 0, retryAt = 0L, host = host
     )
 
     fun tryLater(item: DevItem, reason: String, now: Long): DevItem {

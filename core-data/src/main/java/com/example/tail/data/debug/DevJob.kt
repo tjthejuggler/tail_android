@@ -14,6 +14,10 @@ enum class DevJobState {
  * One job as `GET dev/jobs` (a list) and `GET dev/jobs/{id}` return it — see
  * `JobStore._view` in tail_bridge/dev_store.py. A list carries a brief
  * [reply] and [error]; the detail carries them whole, with [notes] and [prompt].
+ *
+ * [host] is not in that JSON: the bridge does not know it is one of two. The
+ * phone adds it as it reads — whichever machine answered is the one the job
+ * is on — and every request about the job goes back there.
  */
 data class DevJob(
     val id: String,
@@ -50,7 +54,9 @@ data class DevJob(
     val commit: DevCommit? = null,
     /** Whether the laptop kept a snapshot of the project from before the job. Only then can
      *  its work be told from anything else uncommitted there — and approved from here. */
-    val hasSnapshot: Boolean = false
+    val hasSnapshot: Boolean = false,
+    /** The machine the job is on. */
+    val host: DevHost = DevHost.LAPTOP
 ) {
     val isFollowUp: Boolean get() = parentId != null
     val isCommit: Boolean get() = kind == DevJobJson.KIND_COMMIT
@@ -74,7 +80,7 @@ data class DevJobChild(
 /** A job on its own page: everything the list leaves out. */
 data class DevJobDetail(val job: DevJob, val notes: List<DevJobNote>, val prompt: String)
 
-/** A project the laptop can run jobs for. */
+/** A project the laptop — or the server — can run jobs for. */
 data class DevProject(
     val name: String,
     val directory: String,
@@ -87,7 +93,9 @@ data class DevProject(
     /** Whether the checkout has git. Without it jobs still run — with no snapshot, so no undo. */
     val git: Boolean = true,
     val running: Int = 0,
-    val queued: Int = 0
+    val queued: Int = 0,
+    /** The machines that have this project; [directory] and [reason] are the first one's. */
+    val hosts: List<DevHost> = listOf(DevHost.LAPTOP)
 )
 
 /**
@@ -207,17 +215,22 @@ object DevApprovals {
     }
 }
 
-/** A Gradle project found on the laptop that no app is linked to yet. */
+/** A Gradle project found on a laptop — or on the server — that no app is linked to yet. */
 data class DevCandidate(
     val name: String,
     val directory: String,
     val applicationIds: List<String> = emptyList(),
-    val git: Boolean = true
+    val git: Boolean = true,
+    /** Where it was found: a link is made there. */
+    val host: DevHost = DevHost.LAPTOP
 )
 
 /**
  * What `GET dev/projects` says: the registered projects, the candidates for
- * an app that has none, and — when the laptop cannot run jobs at all — why.
+ * an app that has none, and — when the bridge cannot run jobs at all — why.
+ *
+ * One host answers for itself; [merge] puts what the laptop and the server
+ * each said into the one view the popup shows.
  */
 data class DevProjectsView(
     val bridgeReason: String? = null,
@@ -237,11 +250,61 @@ data class DevProjectsView(
     fun suggestionsFor(packageName: String): List<DevCandidate> =
         candidates.sortedByDescending { packageName in it.applicationIds }
 
+    /**
+     * This view with only [host]'s projects and candidates, each named as
+     * that host's alone — the shape of what one bridge answers, and so of
+     * what is kept for it.
+     */
+    fun onHost(host: DevHost): DevProjectsView = copy(
+        projects = projects.filter { host in it.hosts }.map { it.copy(hosts = listOf(host)) },
+        candidates = candidates.filter { it.host == host }
+    )
+
     companion object {
         /** Never fetched from the laptop: Tail alone leads to Tail. */
         val OFFLINE = DevProjectsView(
             projects = listOf(DevProject(name = "tail", directory = "", packages = listOf(OWN_PACKAGE)))
         )
+
+        /**
+         * What each host said ([views], one view per host), as one view.
+         *
+         * A project is one project wherever it is: its apps and its
+         * application ids are joined, its running and queued jobs are
+         * summed, and [DevProject.hosts] names the machines that have it.
+         * Candidates stay per host, since each is linked where it was found.
+         * A host that cannot run jobs says so in `bridge_reason`; that is
+         * passed on only when no host can.
+         */
+        fun merge(views: Map<DevHost, DevProjectsView>): DevProjectsView {
+            if (views.isEmpty()) return OFFLINE
+            val perHost = views.entries.sortedBy { it.key.ordinal }      // the laptop first: its paths, its order
+            val names = perHost.flatMap { it.value.projects.map { p -> p.name } }.distinct()
+            fun parts(name: String) = perHost.mapNotNull { (host, view) ->
+                view.project(name)?.let { host to it }
+            }
+            return DevProjectsView(
+                bridgeReason = if (perHost.any { it.value.bridgeReason == null }) null
+                else perHost.firstNotNullOfOrNull { it.value.bridgeReason },
+                projects = names.map { name ->
+                    val where = parts(name)
+                    where.map { it.second }.reduce { a, b ->
+                        a.copy(
+                            packages = (a.packages + b.packages).distinct(),
+                            applicationIds = (a.applicationIds + b.applicationIds).distinct(),
+                            available = a.available || b.available,
+                            reason = if (a.available || b.available) null else a.reason ?: b.reason,
+                            git = a.git && b.git,
+                            running = a.running + b.running,
+                            queued = a.queued + b.queued
+                        )
+                    }.copy(hosts = where.map { it.first })
+                },
+                candidates = perHost.flatMap { (host, view) ->
+                    view.candidates.filter { it.host == host }.map { it.copy(host = host) }
+                }.distinctBy { it.host to it.directory }
+            )
+        }
     }
 }
 
@@ -308,16 +371,17 @@ object DevJobJson {
 
     // ── responses ────────────────────────────────────────────────────────────
 
-    /** The list route's array, or null when the text is not one (never throws on shape). */
-    fun parseList(text: String?): List<DevJob>? = try {
+    /** The list route's array, or null when the text is not one (never throws on shape).
+     *  [host] is the machine that sent it: the jobs are recorded as its. */
+    fun parseList(text: String?, host: DevHost = DevHost.LAPTOP): List<DevJob>? = try {
         val array = JSONArray(text ?: "")
-        (0 until array.length()).mapNotNull { array.optJSONObject(it)?.let(::parseJob) }
+        (0 until array.length()).mapNotNull { array.optJSONObject(it)?.let { parseJob(it, host) } }
     } catch (_: Exception) {
         null
     }
 
     /** A job view, or null when the JSON is not one (never throws on shape). */
-    fun parseJob(json: JSONObject): DevJob? {
+    fun parseJob(json: JSONObject, host: DevHost = DevHost.LAPTOP): DevJob? {
         return try {
             val id = json.stringOrEmpty("id")
             val state = json.stringOrEmpty("state").uppercase()
@@ -355,7 +419,8 @@ object DevJobJson {
                 approved = json.objectOrNull("approved")?.let(::parseApproval),
                 approves = json.strings("approves"),
                 commit = json.objectOrNull("commit")?.let(::parseCommit),
-                hasSnapshot = json.objectOrNull("snapshot")?.stringOrNull("sha")?.isNotBlank() == true
+                hasSnapshot = json.objectOrNull("snapshot")?.stringOrNull("sha")?.isNotBlank() == true,
+                host = host
             )
         } catch (_: Exception) {
             null
@@ -363,8 +428,8 @@ object DevJobJson {
     }
 
     /** `GET dev/jobs/{id}`: the job with its notes and the exact prompt. */
-    fun parseDetail(json: JSONObject): DevJobDetail? = try {
-        val job = parseJob(json) ?: return null
+    fun parseDetail(json: JSONObject, host: DevHost = DevHost.LAPTOP): DevJobDetail? = try {
+        val job = parseJob(json, host) ?: return null
         DevJobDetail(
             job = job,
             notes = json.objects("notes", DevItemJson::fromNote),
@@ -374,13 +439,17 @@ object DevJobJson {
         null
     }
 
-    fun parseProjects(text: String?): DevProjectsView? = try {
-        parseProjects(JSONObject(text ?: ""))
+    fun parseProjects(text: String?): DevProjectsView? = parseProjectsOrNull(text, DevHost.LAPTOP)
+
+    /** The same for what [host] sent; null when the text is not JSON. */
+    fun parseProjectsOrNull(text: String?, host: DevHost): DevProjectsView? = try {
+        parseProjects(JSONObject(text ?: ""), host)
     } catch (_: Exception) {
         null
     }
 
-    fun parseProjects(json: JSONObject): DevProjectsView = try {
+    /** [host]: the machine that sent it — every project and candidate in it is its. */
+    fun parseProjects(json: JSONObject, host: DevHost = DevHost.LAPTOP): DevProjectsView = try {
         DevProjectsView(
             bridgeReason = json.stringOrNull("bridge_reason"),
             projects = json.objects("projects") { p ->
@@ -394,7 +463,8 @@ object DevJobJson {
                     reason = p.stringOrNull("reason"),
                     git = p.optBoolean("git", true),
                     running = active?.optInt("running") ?: 0,
-                    queued = active?.optInt("queued") ?: 0
+                    queued = active?.optInt("queued") ?: 0,
+                    hosts = listOf(host)
                 )
             },
             candidates = json.objects("candidates") { c ->
@@ -402,7 +472,8 @@ object DevJobJson {
                     name = c.stringOrEmpty("name"),
                     directory = c.stringOrEmpty("directory"),
                     applicationIds = c.strings("application_ids"),
-                    git = c.optBoolean("git", true)
+                    git = c.optBoolean("git", true),
+                    host = host
                 )
             }
         )

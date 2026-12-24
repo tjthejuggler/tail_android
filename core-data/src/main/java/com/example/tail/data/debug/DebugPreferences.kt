@@ -60,6 +60,18 @@ class DebugPreferences(context: Context) {
             refresh()
         }
 
+    /**
+     * New dev jobs go to the always-on server first, when it is set up and
+     * has the project; the laptop takes whatever it does not. Off: the
+     * laptop alone, as it always was.
+     */
+    var devJobsOnServer: Boolean
+        get() = prefs.getBoolean(KEY_JOBS_ON_SERVER, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_JOBS_ON_SERVER, value).apply()
+            refresh()
+        }
+
     /** Versioned cleanup flag from the first dev-bubble version. */
     var legacyDataV2Cleared: Boolean
         get() = prefs.getBoolean(KEY_LEGACY_V2_CLEARED, false)
@@ -144,7 +156,8 @@ class DebugPreferences(context: Context) {
     private fun buildSnapshot() = DebugPrefsSnapshot(
         debugModeEnabled = debugModeEnabled,
         debugFileDirUri = debugFileDirUri,
-        devSideKeyEnabled = devSideKeyEnabled
+        devSideKeyEnabled = devSideKeyEnabled,
+        devJobsOnServer = devJobsOnServer
     )
 
     companion object {
@@ -154,6 +167,7 @@ class DebugPreferences(context: Context) {
         private const val KEY_DEBUG_MODE = "debug_mode_enabled"
         private const val KEY_DEBUG_DIR_URI = "debug_dir_uri"
         private const val KEY_SIDE_KEY = "dev_side_key_enabled"
+        private const val KEY_JOBS_ON_SERVER = "dev_jobs_on_server"
         private const val KEY_DRAFTS = "debug_drafts_json"
         private const val KEY_SAVED_NOTES = "debug_saved_notes_json"
         private const val KEY_LEGACY_V2_CLEARED = "debug_legacy_v2_cleared"
@@ -167,5 +181,6 @@ class DebugPreferences(context: Context) {
 data class DebugPrefsSnapshot(
     val debugModeEnabled: Boolean = false,
     val debugFileDirUri: String = "",
-    val devSideKeyEnabled: Boolean = true
+    val devSideKeyEnabled: Boolean = true,
+    val devJobsOnServer: Boolean = true
 )

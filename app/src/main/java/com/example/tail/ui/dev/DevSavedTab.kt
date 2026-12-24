@@ -35,9 +35,9 @@ import com.example.tail.data.debug.DevItemStatus
 
 /**
  * The Saved tab: everything that is still this phone's to show — drafts kept
- * for later, items waiting for the laptop, items the laptop refused, and
- * items it has just taken. An item leaves this list when its job shows up
- * under History.
+ * for later, items waiting for a machine to take them, items one refused,
+ * and items one has just taken. An item leaves this list when its job shows
+ * up under History.
  */
 @Composable
 fun DevSavedTab(vm: DevPopupViewModel) {
@@ -55,7 +55,7 @@ fun DevSavedTab(vm: DevPopupViewModel) {
     if (refused.isEmpty() && waiting.isEmpty() && filed.isEmpty() && saved.isEmpty()) {
         DevEmpty(
             "Nothing saved",
-            "Whatever you type under New is kept as you type. Send it when you like — if the laptop is off, it waits here."
+            "Whatever you type under New is kept as you type. Send it when you like — if nothing answers, it waits here."
         )
         return
     }
@@ -75,7 +75,7 @@ fun DevSavedTab(vm: DevPopupViewModel) {
             }
         }
         if (waiting.isNotEmpty()) {
-            item { DevSection("Waiting for the laptop") }
+            item { DevSection("Waiting") }
             items(waiting, key = { it.id }) { item ->
                 DevItemRow(item, now, onOpen = { vm.openEditor(item.id) }) {
                     DevRowAction("Unsubmit") { vm.unsubmitItem(item.id) }
@@ -84,7 +84,7 @@ fun DevSavedTab(vm: DevPopupViewModel) {
             }
         }
         if (filed.isNotEmpty()) {
-            item { DevSection("Taken by the laptop") }
+            item { DevSection("Taken as jobs") }
             items(filed, key = { it.id }) { item ->
                 val view: () -> Unit = { item.jobId?.let(vm::openJob) }
                 DevItemRow(item, now, onOpen = view) { DevRowAction("View job", onClick = view) }
@@ -150,9 +150,9 @@ internal fun DevItemRow(item: DevItem, now: Long, onOpen: () -> Unit, actions: @
         Spacer(Modifier.size(5.dp))
         Text(item.text, style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
         when (item.status) {
-            DevItemStatus.REFUSED -> DevHint("The laptop said: ${item.lastError ?: "no reason given"}")
+            DevItemStatus.REFUSED -> DevHint("The ${item.host.title} said: ${item.lastError ?: "no reason given"}")
             DevItemStatus.PENDING -> item.lastError?.let { DevHint(it) }
-            DevItemStatus.SENT -> DevHint("Taken as a job. It leaves this list once the laptop lists it under History.")
+            DevItemStatus.SENT -> DevHint("Taken as a job by ${item.host.named()}. It leaves this list once that job shows under History.")
             DevItemStatus.DRAFT -> Unit
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {

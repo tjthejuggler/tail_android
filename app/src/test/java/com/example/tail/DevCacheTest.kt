@@ -1,10 +1,13 @@
 package com.example.tail
 
 import com.example.tail.data.debug.DevCache
+import com.example.tail.data.debug.DevHost
 import com.example.tail.data.debug.DevIgnoreList
 import com.example.tail.data.debug.DevItemJson
+import com.example.tail.data.debug.DevJobJson
 import com.example.tail.data.debug.DevJobState
 import com.example.tail.data.debug.DevProjectsView
+import com.example.tail.data.debug.DevProject
 import com.example.tail.data.debug.DevStringSet
 import com.example.tail.data.debug.OWN_PACKAGE
 import org.json.JSONArray
@@ -15,7 +18,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** What the laptop last said, kept for when it is off. */
+/** What the laptop — and the server — last said, kept for when they are off. */
 class DevCacheTest {
 
     private var saved: String? = null
@@ -149,6 +152,105 @@ class DevCacheTest {
         assertNull(c.details.value["job-1"])
         assertTrue((6..45).all { c.details.value.containsKey("job-$it") })
         assertEquals(40, cache().details.value.size)
+    }
+
+    @Test
+    fun `each host's answers are kept apart, and published as one history`() {
+        val c = cache()
+        c.putJobs("tail", list(job("l1", "done")), at = 1_000)
+        c.putJobs("tail", list(job("s1", "done"), job("s2", "running")), at = 2_000, host = DevHost.SERVER)
+        assertEquals(mapOf("l1" to DevHost.LAPTOP, "s1" to DevHost.SERVER, "s2" to DevHost.SERVER),
+                     c.jobsOf("tail").associate { it.id to it.host })
+        assertEquals(2_000L, c.fetchedAt.value["tail"])                       // whenever either read it last
+        c.putDetail(page(job("s1", "done"), "THE SERVER'S PROMPT"), at = 3_000, host = DevHost.SERVER)
+        assertEquals(DevHost.SERVER, c.details.value["s1"]!!.job.host)
+        // the laptop's list read again later: the server's jobs are not lost with it
+        c.putJobs("tail", list(job("l1", "done"), job("l2", "done")), at = 4_000)
+        assertEquals(mapOf("l1" to DevHost.LAPTOP, "l2" to DevHost.LAPTOP, "s1" to DevHost.SERVER, "s2" to DevHost.SERVER),
+                     c.jobsOf("tail").associate { it.id to it.host })
+        assertEquals("THE SERVER'S PROMPT", c.merged(c.jobsOf("tail").first { it.id == "s1" })!!.prompt)
+
+        val again = cache()                                                    // stored with each one's host, read back the same
+        assertEquals(c.jobsOf("tail"), again.jobsOf("tail"))
+        assertEquals(4_000L, again.fetchedAt.value["tail"])
+        assertEquals("THE SERVER'S PROMPT", again.details.value["s1"]!!.prompt)
+        assertEquals(DevHost.SERVER, again.details.value["s1"]!!.job.host)
+        // deleted on its host: gone from the history and the pages, as any job
+        again.forget(listOf("s1"))
+        assertEquals(setOf("l1", "l2", "s2"), again.jobsOf("tail").map { it.id }.toSet())
+        assertNull(again.details.value["s1"])
+        assertEquals(setOf("l1", "l2", "s2"), cache().jobsOf("tail").map { it.id }.toSet())
+    }
+
+    @Test
+    fun `a document from before there was a server reads as the laptop's`() {
+        val tail = com.example.tail.data.debug.DevProject("tail", "/home/twain/AndroidStudioProjects/tail", packages = listOf(OWN_PACKAGE))
+        val laptopView = DevProjectsView(projects = listOf(tail), candidates = listOf(com.example.tail.data.debug.DevCandidate("pack", "/p")))
+        val old = JSONObject()
+            .put("projects", DevJobJson.encodeProjects(laptopView))            // one bare string: there was one host
+            .put("jobs", JSONObject().put("tail", list(job("l1", "done"))))
+            .put("fetched", JSONObject().put("tail", 5))
+            .put("details", JSONObject().put("l1", page(job("l1", "done"), "OLD PROMPT")))
+            .put("details_at", JSONObject().put("l1", 6))
+            .toString()
+        val c = cache(old)
+        assertEquals(DevHost.LAPTOP, c.jobsOf("tail").single().host)
+        assertEquals(laptopView, c.projects.value)
+        assertEquals(listOf(DevHost.LAPTOP), c.projects.value.project("tail")!!.hosts)
+        assertEquals(5L, c.fetchedAt.value["tail"])
+        assertEquals("OLD PROMPT", c.details.value["l1"]!!.prompt)
+        assertEquals(laptopView, DevCache.peekProjects(old))                   // the side key reads it the same way
+        // stored again it is the laptop's by name, in a document of hosts
+        val again = DevCache({ old }, { saved = it })
+        assertEquals(laptopView, again.projects.value)
+        again.putJobs("tail", list(job("l2")), at = 7)
+        assertEquals("laptop", JSONObject(saved!!).getJSONObject("projects").keys().asSequence().single())
+        assertEquals(laptopView, cache().projects.value)
+        assertEquals(7L, cache().fetchedAt.value["tail"])
+
+        // a host that is not one is ignored rather than a crash
+        val odd = """{"projects": {"mars": "not json"}, "jobs": {"mars|tail": "[]", "server|tail": "[]"}, "fetched": {"server|tail": 9}}"""
+        assertEquals(DevProjectsView.OFFLINE, cache(odd).projects.value)
+        assertTrue(cache(odd).jobsOf("tail").isEmpty())
+        assertEquals(9L, cache(odd).fetchedAt.value["tail"])
+    }
+
+    @Test
+    fun `what each host said about its projects is kept as its own, and shown as one`() {
+        val c = cache()
+        val laptop = DevProjectsView(
+            projects = listOf(DevProject("tail", "/home/twain/AndroidStudioProjects/tail", packages = listOf(OWN_PACKAGE), running = 1)),
+            candidates = listOf(com.example.tail.data.debug.DevCandidate("pack", "/home/twain/Projects/pack", listOf("com.example.pack")))
+        )
+        val server = DevProjectsView(
+            projects = listOf(
+                DevProject("tail", "/srv/tail_dev/tail", packages = listOf(OWN_PACKAGE), running = 2, hosts = listOf(DevHost.SERVER)),
+                DevProject("pack", "/srv/tail_dev/pack", packages = listOf("com.example.pack"), hosts = listOf(DevHost.SERVER))
+            )
+        )
+        c.setProjects(laptop)
+        c.setProjects(server, DevHost.SERVER)
+        val view = c.projects.value
+        assertEquals(listOf("tail", "pack"), view.projects.map { it.name })
+        assertEquals(listOf(DevHost.LAPTOP, DevHost.SERVER), view.project("tail")!!.hosts)
+        assertEquals("/home/twain/AndroidStudioProjects/tail", view.project("tail")!!.directory)     // the laptop's paths, as before
+        assertEquals(3, view.project("tail")!!.running)
+        assertEquals(listOf(DevHost.SERVER), view.project("pack")!!.hosts)
+        assertEquals("pack", view.projectFor("com.example.pack")!!.name)
+        assertEquals(DevHost.LAPTOP, view.candidates.single().host)             // a candidate is linked where it was found
+        // each answer stays the host's own
+        assertEquals(laptop, c.viewOf(DevHost.LAPTOP))
+        assertEquals(server, c.viewOf(DevHost.SERVER))
+        assertNull(c.viewOf(DevHost.LAPTOP)!!.project("pack"))
+        assertTrue(c.viewOf(DevHost.SERVER)!!.candidates.isEmpty())
+        // a host that cannot run jobs is passed on only when none can
+        c.setProjects(DevProjectsView(bridgeReason = "opencode: command not found"), DevHost.SERVER)
+        assertNull(c.projects.value.bridgeReason)
+        assertEquals(1, c.projects.value.project("tail")!!.running)
+        c.setProjects(DevProjectsView(bridgeReason = "no adb on PATH"))
+        assertEquals("no adb on PATH", c.projects.value.bridgeReason)
+        assertEquals("no adb on PATH", cache().projects.value.bridgeReason)      // and it is kept
+        assertEquals(c.projects.value, cache().projects.value)
     }
 
     @Test

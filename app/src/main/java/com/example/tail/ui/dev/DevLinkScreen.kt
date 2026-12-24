@@ -35,9 +35,11 @@ import com.example.tail.data.debug.ForegroundApps
 private const val SHOWN_CANDIDATES = 12
 
 /**
- * The first long-press in an app the laptop does not know: which of its
- * projects builds this app? Until that is answered the popup has nothing
- * to file notes under, so it asks — once.
+ * The first long-press in an app no bridge knows: which project builds it?
+ * What is offered comes from the laptop and, when it is set up, the server
+ * — each candidate where it was found, each registered project wherever it
+ * is. Until this is answered the popup has nothing to file notes under, so
+ * it asks — once.
  */
 @Composable
 fun DevLinkScreen(vm: DevPopupViewModel, onClose: () -> Unit) {
@@ -60,7 +62,7 @@ fun DevLinkScreen(vm: DevPopupViewModel, onClose: () -> Unit) {
         Text("Which project is this?", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
         Text(
-            "You held the side key in $appLabel. Pick the project on the laptop that builds it, " +
+            "You held the side key in $appLabel. Pick the project that builds it, " +
                 "and from then on this popup opens here.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -70,12 +72,12 @@ fun DevLinkScreen(vm: DevPopupViewModel, onClose: () -> Unit) {
         Spacer(Modifier.height(14.dp))
 
         if (!reachable) {
-            DevBanner("The laptop is offline. Linking needs it on — try anyway, or come back later.", DevQueued)
+            DevBanner("No machine is answering. Linking needs one on — try anyway, or come back later.", DevQueued)
             Spacer(Modifier.height(12.dp))
         } else if (candidates.isEmpty() && others.isEmpty()) {
             Text(
-                "The laptop has no projects to offer for this app. Open a Gradle project under " +
-                    "~/Projects or ~/AndroidStudioProjects and come back.",
+                "No project to offer for this app — not on the laptop, not on the server. Open a Gradle " +
+                    "project under ~/Projects or ~/AndroidStudioProjects on the laptop and come back.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -83,7 +85,7 @@ fun DevLinkScreen(vm: DevPopupViewModel, onClose: () -> Unit) {
         }
 
         if (candidates.isNotEmpty()) {
-            DevSection("Found on the laptop")
+            DevSection("Found — not registered yet")
             for (candidate in candidates.take(SHOWN_CANDIDATES)) {
                 DevCandidateRow(candidate, start.packageName, enabled = !busy) { vm.linkTo(candidate) }
             }
@@ -134,7 +136,8 @@ private fun DevCandidateRow(candidate: DevCandidate, packageName: String, enable
         Column(Modifier.weight(1f)) {
             Text(candidate.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
             Text(
-                DevFormat.shortDirectory(candidate.directory),
+                // where it is: the same path may well exist on the laptop and not on the server
+                "on ${candidate.host.named()} · " + DevFormat.shortDirectory(candidate.directory),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

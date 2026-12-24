@@ -25,6 +25,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
@@ -38,12 +39,17 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * The laptop as a test scripts it — every call recorded, every answer
- * chosen — and the harness around a [DevRepository] whose outbox is the
- * real one on real threads: only its clock is fake, so "what must never be
- * sent" is asserted by looking after everything has settled.
+ * A host as a test scripts it — every call recorded, every answer chosen —
+ * and the harness around a [DevRepository] whose outbox is the real one on
+ * real threads: only its clock is fake, so "what must never be sent" is
+ * asserted by looking after everything has settled.
+ *
+ * One fake is the laptop ([api]); a second ([server]) stands in for the
+ * always-on server in the tests that give the phone one
+ * (`open(withServer = true)`).
  */
 sealed class Call {
     class Submit(val project: String, val item: DevItem, val appPackage: String, val appVersion: String?) : Call()
@@ -60,10 +66,15 @@ sealed class Call {
     class Approve(val jobId: String, val requestId: String, val note: String, val appPackage: String, val appVersion: String?) : Call()
 }
 
-/** The laptop as a test scripts it: every call is recorded, every answer chosen. */
+/** A host as a test scripts it: every call is recorded, every answer chosen. */
 class FakeDevApi : DevApi {
     val calls = ArrayList<Call>()
     var answer: suspend (Call) -> DevReply<String> = { DevReply.Unreachable("the laptop did not answer") }
+
+    /** Whether Settings has this host's address and token — an unconfigured one is not asked at all. */
+    var configured: Boolean = true
+
+    override suspend fun configured(): Boolean = configured
 
     private suspend fun take(call: Call): DevReply<String> {
         calls += call
@@ -102,13 +113,21 @@ abstract class DevRepositoryHarness {
 
     protected var nextId = 0
     protected lateinit var api: FakeDevApi
+
+    /** The always-on server; only talked to by a repository opened `withServer`. */
+    protected lateinit var server: FakeDevApi
+
+    /** Whether new work is offered to the server first (Settings → "Run new dev jobs on the server"). */
+    protected var preferServer = true
     private lateinit var scope: CoroutineScope
     protected lateinit var repo: DevRepository
     protected val persisted = StringBuilder()
+    private val notices = CopyOnWriteArrayList<String>()
 
     @Before
     fun setUp() {
         api = FakeDevApi()
+        server = FakeDevApi()
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     }
 
@@ -117,21 +136,30 @@ abstract class DevRepositoryHarness {
         scope.cancel()
     }
 
-    protected fun open(initial: List<DevItem> = emptyList()) = DevRepository(
+    /** [withServer]: the phone has the server's bridge set up, and prefers it for new work. */
+    protected fun open(initial: List<DevItem> = emptyList(), withServer: Boolean = false) = DevRepository(
         store = DevItemStore(initial) { persisted.setLength(0); persisted.append(DevItemJson.encode(it)) },
         cache = DevCache({ "" }, {}),
         api = api,
         scope = scope,
         now = { clock },
         installedLabel = { if (it == OWN_PACKAGE) "1.0, installed 2026-12-22 07:30" else null },
-        newId = { "id${++nextId}" }
+        newId = { "id${++nextId}" },
+        server = if (withServer) server else null,
+        preferServer = { preferServer }
     ).also { repo = it }
+
+    /** Every snackbar line the repository announces from now on, as it is announced. */
+    protected fun recordNotices(): List<String> {
+        scope.launch(Dispatchers.Unconfined) { repo.notices.collect { notices += it } }   // subscribed at once, before anything is sent
+        return notices
+    }
 
     protected fun until(what: String, timeoutMs: Long = 5_000, condition: () -> Boolean) = runBlocking {
         try {
             withTimeout(timeoutMs) { while (!condition()) delay(10) }
         } catch (e: TimeoutCancellationException) {
-            fail("timed out waiting for $what; calls: ${api.calls}")
+            fail("timed out waiting for $what; laptop: ${api.calls}; server: ${server.calls}")
         }
     }
 

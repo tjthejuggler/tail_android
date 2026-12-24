@@ -82,7 +82,14 @@ data class DevItem(
     /** Send attempts so far, for the wait between retries. */
     val attempts: Int = 0,
     /** Earliest time an automatic retry may be tried (epoch ms). */
-    val retryAt: Long = 0L
+    val retryAt: Long = 0L,
+    /**
+     * The machine this belongs to. A follow-up is bound to its job's from
+     * the start. For new work it is the machine being waited for — the
+     * first the outbox offers it to, decided afresh with each try — and,
+     * once a job took it or a host refused it, that one (DevRepository).
+     */
+    val host: DevHost = DevHost.LAPTOP
 ) {
     val isFollowUp: Boolean get() = replyToJobId != null
     val isBlank: Boolean get() = text.isBlank()
@@ -142,6 +149,7 @@ object DevItemJson {
         put("lastError", item.lastError ?: JSONObject.NULL)
         put("attempts", item.attempts)
         put("retryAt", item.retryAt)
+        put("host", item.host.key)
     }
 
     /** An entry without an id, a project or any text is not an item — never thrown on. */
@@ -169,7 +177,8 @@ object DevItemJson {
             sentAt = obj.optLong("sentAt"),
             lastError = obj.stringOrNull("lastError"),
             attempts = obj.optInt("attempts"),
-            retryAt = obj.optLong("retryAt")
+            retryAt = obj.optLong("retryAt"),
+            host = DevHost.of(obj.stringOrNull("host"))
         )
     }
 

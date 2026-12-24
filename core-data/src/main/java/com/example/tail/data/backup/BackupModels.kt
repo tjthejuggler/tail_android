@@ -340,6 +340,8 @@ data class DebugSection(
     val devItemsJson: String? = null,
     /** Null in a backup made before the side-key switch existed; it was on by default then too. */
     val devSideKeyEnabled: Boolean? = null,
+    /** Null in a backup made before jobs could run on the server; they were preferred then too. */
+    val devJobsOnServer: Boolean? = null,
     val devIgnoredApps: List<String>? = null,
     /** Written until 2026-12 as the bubble's saved notes; read back since, as items. */
     val savedNotes: List<DebugSavedNoteBackup> = emptyList(),

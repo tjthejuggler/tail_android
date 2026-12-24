@@ -7,8 +7,10 @@ import com.example.tail.data.debug.DevJobJson
 import com.example.tail.data.debug.DevJobState
 import com.example.tail.data.debug.DevItemType
 import com.example.tail.data.debug.DevDeleteResult
+import com.example.tail.data.debug.DevHost
 import com.example.tail.data.debug.DevItem
 import com.example.tail.data.debug.DevItemJson
+import com.example.tail.data.debug.DevProject
 import com.example.tail.data.debug.DevProjectsView
 import com.example.tail.data.debug.OWN_PACKAGE
 import org.json.JSONObject
@@ -407,6 +409,66 @@ class DevJobJsonTest {
         assertNull(DevJobJson.parseProjects("not json"))
         assertNull(DevJobJson.parseProjects(null))
         assertNull(DevJobJson.parseProjects(""))
+    }
+
+    @Test
+    fun `a job is the host's that sent it, and so are a view's projects and candidates`() {
+        // the JSON has no host in it — the bridge does not know it is one of two; the phone adds it as it reads
+        assertEquals(DevHost.LAPTOP, DevJobJson.parseJob(JSONObject(running))!!.host)
+        assertEquals(DevHost.SERVER, DevJobJson.parseJob(JSONObject(running), DevHost.SERVER)!!.host)
+        assertEquals(DevHost.SERVER, DevJobJson.parseList("[$running]", DevHost.SERVER)!!.single().host)
+        assertEquals(DevHost.SERVER, DevJobJson.parseDetail(JSONObject(running), DevHost.SERVER)!!.job.host)
+        assertEquals(DevHost.LAPTOP, DevJobJson.parseList("[$running]")!!.single().host)
+        val view = DevJobJson.parseProjectsOrNull(projectsJson, DevHost.SERVER)!!
+        assertEquals(listOf(DevHost.SERVER), view.projects.flatMap { it.hosts }.distinct())
+        assertEquals(listOf(DevHost.SERVER), view.candidates.map { it.host }.distinct())
+        assertEquals(view, DevJobJson.parseProjectsOrNull(DevJobJson.encodeProjects(view), DevHost.SERVER))
+        assertNull(DevJobJson.parseProjectsOrNull("not json", DevHost.SERVER))
+
+        assertEquals(DevHost.SERVER, DevHost.of("server"))
+        assertEquals(DevHost.LAPTOP, DevHost.of("laptop"))
+        assertEquals(DevHost.LAPTOP, DevHost.of("vps"))                           // unknown, from a newer app: the laptop, never a crash
+        assertEquals(DevHost.LAPTOP, DevHost.of(null))
+        assertEquals("Server", DevHost.SERVER.title)
+    }
+
+    @Test
+    fun `two hosts' views are one - apps joined, jobs summed, hosts named`() {
+        val laptop = DevJobJson.parseProjects(projectsJson)!!                 // tail (running 1, queued 2), wags, two candidates
+        val broken = DevProjectsView(bridgeReason = "opencode: command not found")   // the server cannot run jobs at all
+        val withBrokenServer = DevProjectsView.merge(mapOf(DevHost.LAPTOP to laptop, DevHost.SERVER to broken))
+        assertEquals(laptop.projects, withBrokenServer.projects)              // what the laptop has is offered; the reason is not needed
+        assertNull(withBrokenServer.bridgeReason)
+        assertEquals(laptop.candidates, withBrokenServer.candidates)
+
+        val serverTail = DevProject("tail", "/srv/tail_dev/tail", running = 1, queued = 5)
+        val serverPack = DevProject("pack", "/srv/tail_dev/pack", packages = listOf("com.example.pack"), applicationIds = listOf("com.example.pack"),
+                                    hosts = listOf(DevHost.SERVER))
+        val server = DevProjectsView(projects = listOf(serverTail, serverPack))
+        val both = DevProjectsView.merge(mapOf(DevHost.LAPTOP to laptop, DevHost.SERVER to server))
+        val tail = both.project("tail")!!
+        assertEquals(listOf(DevHost.LAPTOP, DevHost.SERVER), tail.hosts)
+        assertEquals("/home/twain/AndroidStudioProjects/tail", tail.directory)         // the first host's paths
+        assertEquals(listOf(OWN_PACKAGE), tail.packages)
+        assertEquals(2, tail.running)
+        assertEquals(7, tail.queued)
+        assertEquals(listOf(DevHost.SERVER), both.project("pack")!!.hosts)
+        assertEquals("pack", both.projectFor("com.example.pack")!!.name)
+        assertEquals(DevHost.LAPTOP, both.project("wags")!!.hosts.single())
+        assertEquals(listOf(DevHost.LAPTOP), both.candidates.map { it.host }.distinct())
+        assertEquals(laptop.candidates, both.candidates)
+
+        assertEquals("no adb", DevProjectsView.merge(mapOf(DevHost.LAPTOP to DevProjectsView(bridgeReason = "no adb"), DevHost.SERVER to broken)).bridgeReason)
+        assertNull(DevProjectsView.merge(mapOf(DevHost.LAPTOP to broken, DevHost.SERVER to server)).bridgeReason)
+        assertEquals(serverPack, DevProjectsView.merge(mapOf(DevHost.SERVER to server)).project("pack"))
+        assertEquals(DevProjectsView.OFFLINE, DevProjectsView.merge(emptyMap()))
+        // cut down to one host: its projects, named as its alone — its candidates, none of the other's
+        assertEquals(listOf("tail", "wags"), both.onHost(DevHost.LAPTOP).projects.map { it.name })
+        assertEquals(listOf(DevHost.LAPTOP), both.onHost(DevHost.LAPTOP).project("tail")!!.hosts)
+        assertEquals(laptop.candidates, both.onHost(DevHost.LAPTOP).candidates)
+        assertEquals(listOf("tail", "pack"), both.onHost(DevHost.SERVER).projects.map { it.name })
+        assertEquals(listOf(DevHost.SERVER), both.onHost(DevHost.SERVER).project("tail")!!.hosts)
+        assertTrue(both.onHost(DevHost.SERVER).candidates.isEmpty())
     }
 
     @Test

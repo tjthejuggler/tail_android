@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.tail.data.debug.OWN_PACKAGE
 import com.example.tail.data.debug.DevCandidate
 import com.example.tail.data.debug.DevConnection
+import com.example.tail.data.debug.DevHost
 import com.example.tail.data.debug.DevApprovePreview
 import com.example.tail.data.debug.DevDeletePreview
 import com.example.tail.data.debug.DevFormat
@@ -60,15 +61,19 @@ sealed class DevPage {
  * state of its own that outlives a recomposition: what is typed is in the
  * repository the moment it is typed.
  *
- * Which project the app builds from is the laptop's answer ([project]);
+ * Which project the app builds from is the bridges' answer ([project]);
  * until there is one the popup is the "which project is this?" screen.
+ *
+ * Jobs run on the laptop or on the server ([DevHost]). Whatever is said
+ * about a job names the machine it is on; what is said about new work
+ * names whichever machines take it (DevHostText.kt).
  */
 class DevPopupViewModel(val repo: DevRepository, val start: DevStart) : ViewModel() {
 
     private val _page = MutableStateFlow<DevPage>(DevPage.Tabs())
     val page: StateFlow<DevPage> = _page.asStateFlow()
 
-    /** Null until the laptop says which project this app builds from. Tail needs no laptop for that. */
+    /** Null until a bridge says which project this app builds from. Tail needs none for that. */
     val project: StateFlow<String?> = repo.projects
         .map { it.projectFor(start.packageName)?.name }
         .stateIn(viewModelScope, SharingStarted.Eagerly, repo.projects.value.projectFor(start.packageName)?.name)
@@ -86,16 +91,19 @@ class DevPopupViewModel(val repo: DevRepository, val start: DevStart) : ViewMode
         name?.let { view.project(it) }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    /** Why the laptop can take no jobs at all, when it has said so. */
+    /** Why no machine can take jobs at all, when they have said so. */
     val bridgeReason: StateFlow<String?> = repo.projects.map { it.bridgeReason }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    /** When this project's history was last read from the laptop. */
+    /** When this project's history was last read, from whichever host read it most recently. */
     val historyReadAt: StateFlow<Long?> = combine(repo.cache.fetchedAt, project) { at, name ->
         name?.let { at[it] }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val connection: StateFlow<DevConnection> get() = repo.connection
+
+    /** What each host last said — the pill names the ones that are there. */
+    val hostConnections: StateFlow<Map<DevHost, DevConnection>> get() = repo.connections
 
     // ── the composer ──────────────────────────────────────────────────────────
 
@@ -119,9 +127,16 @@ class DevPopupViewModel(val repo: DevRepository, val start: DevStart) : ViewMode
     fun sendDraft() {
         val id = draftId.value ?: return
         if (!repo.send(id)) return                      // nothing in it
+        val name = project.value ?: return
         draftId.value = null
         openDraft()                                     // a fresh one for the next thing to say
-        if (connection.value !is DevConnection.Reachable) message(WAITING_FOR_LAPTOP)
+        waitingFor(name)
+    }
+
+    /** Said when something was sent and no host is there: which machines it waits for. */
+    private fun waitingFor(project: String) {
+        if (connection.value is DevConnection.Reachable) return
+        viewModelScope.launch { message(devWaiting(repo.offeredTo(project))) }   // Settings decide: asked off the main thread
     }
 
     // ── the editor ────────────────────────────────────────────────────────────
@@ -158,7 +173,8 @@ class DevPopupViewModel(val repo: DevRepository, val start: DevStart) : ViewMode
 
     /** Sends a saved, waiting or refused item as it stands — from a list row. */
     fun sendItem(id: String) {
-        if (repo.send(id) && connection.value !is DevConnection.Reachable) message(WAITING_FOR_LAPTOP)
+        val project = repo.store[id]?.project ?: return
+        if (repo.send(id)) waitingFor(project)
     }
 
     /** Keeps an item as it is without sending it — from a list row. */
@@ -216,14 +232,14 @@ class DevPopupViewModel(val repo: DevRepository, val start: DevStart) : ViewMode
     fun jobKnown(id: String): DevJob? = history.value.firstOrNull { it.id == id }
         ?: repo.details.value[id]?.job
         ?: items.value.firstOrNull { it.jobId == id }?.let {
-            DevJob(id = id, project = it.project, title = DevFormat.oneLine(it.text, 80), state = DevJobState.QUEUED)
+            DevJob(id = id, project = it.project, title = DevFormat.oneLine(it.text, 80), state = DevJobState.QUEUED, host = it.host)
         }
 
-    /** Everything known about a job beyond its list line; null if the laptop was never asked. */
+    /** Everything known about a job beyond its list line; null if its host was never asked. */
     fun pageOf(job: DevJob): DevJobDetail? = repo.cache.merged(job)
 
     fun cancel(job: DevJob) = whileBusy {
-        if (repo.cancel(job)) message("Asked the laptop to cancel it") else message(LAPTOP_SILENT)
+        if (repo.cancel(job)) message("Asked ${job.host.named()} to cancel it") else message(devSilent(job.host, null))
     }
 
     /** What is typed in a job's follow-up box. */
@@ -237,23 +253,24 @@ class DevPopupViewModel(val repo: DevRepository, val start: DevStart) : ViewMode
             when (job.state) {
                 DevJobState.RUNNING -> "Queued — delivered when this run finishes"
                 DevJobState.QUEUED -> "Added to the job before it starts"
-                else -> if (connection.value is DevConnection.Reachable) "" else WAITING_FOR_LAPTOP
+                // a follow-up waits for its job's machine alone: the other one cannot take it
+                else -> if (repo.reachable(job.host)) "" else devWaiting(listOf(job.host))
             }
         )
     }
 
     // ── deleting a job ────────────────────────────────────────────────────────
 
-    /** What the laptop said deleting this job would do; null until it answered. */
+    /** What the job's host said deleting it would do; null until it answered. */
     val deletePreview = MutableStateFlow<Pair<String, DevDeletePreview>?>(null)
 
-    /** Asks the laptop what deleting [job] would do, for the dialog to show before anything goes. */
+    /** Asks the job's host what deleting [job] would do, for the dialog to show before anything goes. */
     fun askDelete(job: DevJob) = whileBusy {
         deletePreview.value = null
         when (val reply = repo.deletePreview(job)) {
             is DevReply.Ok -> deletePreview.value = job.id to reply.value
-            is DevReply.Refused -> message("The laptop said no: ${reply.detail}")
-            is DevReply.Unreachable -> message(LAPTOP_SILENT)
+            is DevReply.Refused -> message(devSaidNo(job.host, reply.detail))
+            is DevReply.Unreachable -> message(devSilent(job.host, reply.reason))
         }
     }
 
@@ -271,8 +288,8 @@ class DevPopupViewModel(val repo: DevRepository, val start: DevStart) : ViewMode
                 )
                 refreshOnce()
             }
-            is DevReply.Refused -> message("The laptop said no: ${reply.detail}")
-            is DevReply.Unreachable -> message(LAPTOP_SILENT)
+            is DevReply.Refused -> message(devSaidNo(job.host, reply.detail))
+            is DevReply.Unreachable -> message(devSilent(job.host, reply.reason))
         }
     }
 
@@ -283,35 +300,35 @@ class DevPopupViewModel(val repo: DevRepository, val start: DevStart) : ViewMode
 
     // ── approving a job ───────────────────────────────────────────────────────
 
-    /** What the laptop said approving this job would do; null until it answered. */
+    /** What the job's host said approving it would do; null until it answered. */
     val approvePreview = MutableStateFlow<Pair<String, DevApprovePreview>?>(null)
 
-    /** Asks the laptop what approving [job] would do, for the dialog to show before anything is committed. */
+    /** Asks the job's host what approving [job] would do, for the dialog to show before anything is committed. */
     fun askApprove(job: DevJob) = whileBusy {
         approvePreview.value = null
         when (val reply = repo.approvePreview(job)) {
             is DevReply.Ok -> approvePreview.value = job.id to reply.value
-            is DevReply.Refused -> message("The laptop said no: ${reply.detail}")
-            is DevReply.Unreachable -> message(LAPTOP_SILENT)
+            is DevReply.Refused -> message(devSaidNo(job.host, reply.detail))
+            is DevReply.Unreachable -> message(devSilent(job.host, reply.reason))
         }
     }
 
-    /** Approves the job: the laptop commits its work and pushes it. */
+    /** Approves the job: the machine it is on commits its work and pushes it. */
     fun approveJob(job: DevJob, note: String) = whileBusy {
         when (val reply = repo.approve(job, note, start.packageName)) {
             is DevReply.Ok -> {
                 approvePreview.value = null
-                message("Approved — the laptop is committing and pushing it")
+                message("Approved — ${job.host.named()} is committing and pushing it")
                 refreshOnce()                                  // the commit job shows under this one at once
             }
-            is DevReply.Refused -> message("The laptop said no: ${reply.detail}")
-            is DevReply.Unreachable -> message(LAPTOP_SILENT)
+            is DevReply.Refused -> message(devSaidNo(job.host, reply.detail))
+            is DevReply.Unreachable -> message(devSilent(job.host, reply.reason))
         }
     }
 
     // ── linking an app to a project ───────────────────────────────────────────
 
-    /** Unregistered projects on the laptop, the one that declares this app's application id first. */
+    /** Unregistered projects, wherever they are, the one that declares this app's application id first. */
     val candidates: StateFlow<List<DevCandidate>> = repo.projects.map { it.suggestionsFor(start.packageName) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
@@ -320,15 +337,16 @@ class DevPopupViewModel(val repo: DevRepository, val start: DevStart) : ViewMode
         view.projects.filter { start.packageName !in it.packages }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    fun linkTo(candidate: DevCandidate) = link { repo.link(start.packageName, null, candidate.directory) }
+    fun linkTo(candidate: DevCandidate) = link(candidate.host) { repo.link(start.packageName, null, candidate.directory) }
 
-    fun linkTo(name: String) = link { repo.link(start.packageName, name, null) }
+    /** A registered project is linked wherever it is; [host] is null: no one machine is spoken for. */
+    fun linkTo(name: String) = link(null) { repo.link(start.packageName, name, null) }
 
-    private fun link(request: suspend () -> DevReply<*>) = whileBusy {
+    private fun link(host: DevHost?, request: suspend () -> DevReply<*>) = whileBusy {
         when (val reply = request()) {
             is DevReply.Ok -> message("Linked to ${project.value ?: "a project"}")
-            is DevReply.Refused -> message("The laptop said no: ${reply.detail}")
-            is DevReply.Unreachable -> message(LAPTOP_SILENT)
+            is DevReply.Refused -> message(host?.let { devSaidNo(it, reply.detail) } ?: "Not linked: ${reply.detail}")
+            is DevReply.Unreachable -> message(host?.let { devSilent(it, reply.reason) } ?: "Not linked: ${reply.reason}")
         }
     }
 
@@ -337,10 +355,10 @@ class DevPopupViewModel(val repo: DevRepository, val start: DevStart) : ViewMode
         message("The side key opens Quick Capture here from now on")
     }
 
-    /** If the laptop said no last time, this gives it another chance. */
+    /** If every host was silent or said no last time, this gives them another chance. */
     fun refresh() = whileBusy { refreshOnce() }
 
-    // ── the laptop ─────────────────────────────────────────────────────────────
+    // ── the hosts ──────────────────────────────────────────────────────────────
 
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
@@ -359,7 +377,7 @@ class DevPopupViewModel(val repo: DevRepository, val start: DevStart) : ViewMode
                     items.value.any { it.status == DevItemStatus.SENT } || _page.value is DevPage.Job
                 delay(
                     when {
-                        !answered -> POLL_SILENT_MS                 // the laptop is off: ask again, gently
+                        !answered -> POLL_SILENT_MS                 // every host is off: ask again, gently
                         watching -> POLL_MS                         // a job is running: follow it
                         else -> POLL_IDLE_MS
                     }
@@ -374,7 +392,7 @@ class DevPopupViewModel(val repo: DevRepository, val start: DevStart) : ViewMode
         }
     }
 
-    /** Reads what the laptop has for this app. True when it answered at all. */
+    /** Reads what the hosts have for this app. True when one answered at all. */
     private suspend fun refreshOnce(): Boolean {
         val projects = repo.refreshProjects()
         val name = project.value ?: return projects
@@ -408,8 +426,6 @@ class DevPopupViewModel(val repo: DevRepository, val start: DevStart) : ViewMode
         const val POLL_IDLE_MS = 30_000L
         const val POLL_SILENT_MS = 15_000L
 
-        const val WAITING_FOR_LAPTOP = "Waiting for the laptop — it goes out as soon as it answers"
-        const val LAPTOP_SILENT = "The laptop did not answer — is it on?"
         const val TRY_AGAIN =
             "That didn't work. Please try it again, taking a different approach this time, " +
                 "and say what went wrong the first time."

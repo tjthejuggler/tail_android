@@ -3,6 +3,7 @@ package com.example.tail
 import com.example.tail.data.debug.DevApproveFile
 import com.example.tail.data.debug.DevApprovePreview
 import com.example.tail.data.debug.DevCommit
+import com.example.tail.data.debug.DevHost
 import com.example.tail.data.debug.DevJob
 import com.example.tail.data.debug.DevJobState
 import com.example.tail.ui.dev.devApproveSummary
@@ -44,6 +45,9 @@ class DevApproveTextTest {
         assertEquals("3 files are committed on main. The project has no remote, so the work stays on the laptop.", devApproveSummary(local))
         assertEquals("1 file is committed on main. The project has no remote, so the work stays on the laptop.",
                      devApproveSummary(local.copy(pending = 1)))
+        // the same words for the server, with its own name
+        assertEquals("3 files are committed on main. The project has no remote, so the work stays on the server.",
+                     devApproveSummary(local, DevHost.SERVER))
     }
 
     @Test
@@ -65,6 +69,8 @@ class DevApproveTextTest {
         assertEquals("Approved — commit 33700d8 · on origin/main", devApprovedLine("33700d8", pushed.copy(newCommits = 0)))
         assertEquals("Approved — commit abc1234 · on the laptop only",
                      devApprovedLine("abc1234", pushed.copy(pushed = null, upstream = null)))
+        assertEquals("Approved — commit abc1234 · on the server only",
+                     devApprovedLine("abc1234", pushed.copy(pushed = null, upstream = null), DevHost.SERVER))
         assertEquals("Approved — commit abc1234", devApprovedLine("abc1234", null))           // its record is gone
         assertEquals("Approved — commit 33700d8 · the remote does not have it",
                      devApprovedLine("33700d8", pushed.copy(pushed = false)))

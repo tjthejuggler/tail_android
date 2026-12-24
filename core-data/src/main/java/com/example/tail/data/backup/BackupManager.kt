@@ -355,6 +355,7 @@ class BackupManager(
         debugFileDirUri = debugPrefs.debugFileDirUri,
         devItemsJson = DevItemJson.encode(debugPrefs.loadDevItems()),
         devSideKeyEnabled = debugPrefs.devSideKeyEnabled,
+        devJobsOnServer = debugPrefs.devJobsOnServer,
         devIgnoredApps = debugPrefs.ignoredApps.sorted(),
         savedNotes = emptyList(),
         debugTailJson = readInternalFileText("debug_tail.json")
@@ -1079,6 +1080,7 @@ class BackupManager(
         debugPrefs.debugModeEnabled = d.debugModeEnabled
         debugPrefs.debugFileDirUri = d.debugFileDirUri
         debugPrefs.devSideKeyEnabled = d.devSideKeyEnabled ?: true
+        debugPrefs.devJobsOnServer = d.devJobsOnServer ?: true
         d.devIgnoredApps?.let { debugPrefs.ignoredApps = it.toSet() }
         // The popup's items as it wrote them. A backup from before the popup
         // has the older "saved notes" instead; those come back as drafts for

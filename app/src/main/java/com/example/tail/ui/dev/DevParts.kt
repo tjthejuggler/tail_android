@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.tail.data.debug.DevConnection
+import com.example.tail.data.debug.DevHost
 import com.example.tail.data.debug.DevItemType
 import com.example.tail.data.debug.DevJobState
 import kotlinx.coroutines.delay
@@ -128,13 +129,13 @@ fun DevTypePicker(selected: DevItemType?, onSelect: (DevItemType) -> Unit, modif
     }
 }
 
-/** Whether the laptop is there, in one glance: a dot and two words. */
+/** Whether the machines that run jobs are there, in one glance: a dot and a few words. */
 @Composable
-fun DevConnectionPill(connection: DevConnection, modifier: Modifier = Modifier) {
+fun DevConnectionPill(connection: DevConnection, modifier: Modifier = Modifier, known: Map<DevHost, DevConnection> = emptyMap()) {
     val (label, color) = when (connection) {
         DevConnection.Unknown -> "Checking…" to DevCancelled
-        is DevConnection.Reachable -> "Laptop ready" to DevDone
-        is DevConnection.Unreachable -> "Laptop offline" to DevQueued
+        is DevConnection.Reachable -> devPillLabel(connection, known) to DevDone
+        is DevConnection.Unreachable -> devPillLabel(connection, known) to DevQueued
         is DevConnection.NoAccess -> "No access" to DevFailed
     }
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {

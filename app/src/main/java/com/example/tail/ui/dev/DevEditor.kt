@@ -68,10 +68,10 @@ fun DevEditor(vm: DevPopupViewModel) {
             Spacer(Modifier.size(10.dp))
             when (current.status) {
                 DevItemStatus.PENDING -> DevBanner(
-                    "Waiting for the laptop" + (current.lastError?.let { " — $it" } ?: ""),
+                    "Waiting for ${current.host.named()}" + (current.lastError?.let { " — $it" } ?: ""),
                     DevQueued
                 )
-                DevItemStatus.REFUSED -> DevBanner("The laptop refused it: ${current.lastError ?: "no reason given"}", DevFailed)
+                DevItemStatus.REFUSED -> DevBanner("The ${current.host.title} refused it: ${current.lastError ?: "no reason given"}", DevFailed)
                 DevItemStatus.SENT, DevItemStatus.DRAFT -> Unit
             }
             Spacer(Modifier.size(10.dp))

@@ -35,7 +35,7 @@ import com.example.tail.data.debug.DevItemType
  * The New tab: one bug or feature, typed and kept as it is typed.
  *
  * There is no Save: the text is saved with every keystroke. Send hands it
- * to the outbox, which delivers it the moment the laptop can take it.
+ * to the outbox, which delivers it the moment a machine can take it.
  * "Later" keeps it as it stands and closes the popup.
  */
 @Composable

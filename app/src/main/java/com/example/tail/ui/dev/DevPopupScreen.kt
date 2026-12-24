@@ -111,7 +111,7 @@ fun DevPopupSheet(vm: DevPopupViewModel, onClose: () -> Unit, onQuickCapture: ()
     }
 }
 
-/** The popup's front: which app and project this is, whether the laptop is there, and the three tabs. */
+/** The popup's front: which app and project this is, whether the machines that run jobs are there, and the three tabs. */
 @Composable
 private fun DevTabsPage(
     vm: DevPopupViewModel,
@@ -122,6 +122,7 @@ private fun DevTabsPage(
     onClose: () -> Unit
 ) {
     val connection by vm.connection.collectAsState()
+    val known by vm.hostConnections.collectAsState()
     val items by vm.items.collectAsState()
     val attention = items.count { it.status == DevItemStatus.PENDING || it.status == DevItemStatus.REFUSED }
 
@@ -134,7 +135,7 @@ private fun DevTabsPage(
                 Text(appLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(3.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    DevConnectionPill(connection)
+                    DevConnectionPill(connection, known = known)
                     Text(
                         "  ·  $project",
                         style = MaterialTheme.typography.labelMedium,

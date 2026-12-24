@@ -25,14 +25,17 @@ import com.example.tail.data.debug.DevApprovePreview
 import com.example.tail.data.debug.DevCommit
 import com.example.tail.data.debug.DevApprovalStand
 import com.example.tail.data.debug.DevFormat
+import com.example.tail.data.debug.DevHost
 import com.example.tail.data.debug.DevItemJson
 import com.example.tail.data.debug.DevJob
 
 /**
  * Approving a job from its page: the line that says where its work stands,
- * what the laptop says will be committed and pushed before anything is, and
+ * what its host says will be committed and pushed before anything is, and
  * what git reported once an approval ran. Which is which is decided by
- * `DevApprovals` (core-data) — this file is only how it reads.
+ * `DevApprovals` (core-data) — this file is only how it reads. The
+ * machine is always the job's ([DevJob.host]): the same words for the
+ * server as for the laptop, with its own name.
  */
 
 private const val FILES_SHOWN = 12
@@ -57,7 +60,7 @@ internal fun devFileLine(file: DevApproveFile): String =
         (if (file.status != "D" && (file.add > 0 || file.del > 0)) "  +${file.add} −${file.del}" else "")
 
 /** What approving asks for, in a sentence — null when it cannot, which the reason explains instead. */
-internal fun devApproveSummary(plan: DevApprovePreview): String? {
+internal fun devApproveSummary(plan: DevApprovePreview, host: DevHost = DevHost.LAPTOP): String? {
     val target = devTarget(plan)
     val unpushed = plan.unpushed ?: 0
     val made = if (unpushed > 0) ", with ${plural(unpushed, "commit")} already made" else ""
@@ -70,44 +73,44 @@ internal fun devApproveSummary(plan: DevApprovePreview): String? {
         }
         target == null -> "${plural(plan.pending, "file").capital()} " +
             (if (plan.pending == 1) "is" else "are") + " committed on ${plan.branch ?: "the branch"}. " +
-            "The project has no remote, so the work stays on the laptop."
+            "The project has no remote, so the work stays on ${host.named()}."
         else -> "${plural(plan.pending, "file").capital()} " +
             (if (plan.pending == 1) "is" else "are") + " committed and pushed to $target$made."
     }
 }
 
 /** Where an approved job's work stands: the commit it is in, and whether the remote has it. */
-internal fun devApprovedLine(sha: String?, commit: DevCommit?): String {
+internal fun devApprovedLine(sha: String?, commit: DevCommit?, host: DevHost = DevHost.LAPTOP): String {
     val after = when {
         commit == null -> ""                                   // its record is gone: the sha is what is known
         // a run that only pushed commits made earlier — or found nothing left — still names the commit
         commit.pushed == true -> " · " + (if (commit.newCommits == 0) "on " else "pushed to ") +
             (commit.upstream ?: "the remote")
         commit.pushed == false -> " · the remote does not have it"
-        else -> " · on the laptop only"
+        else -> " · on ${host.named()} only"
     }
     return "Approved — commit ${sha ?: "made"}$after"
 }
 
 /** Under a job's actions: where its work stands, once that is more than "not yet". */
 @Composable
-internal fun DevApprovalLine(stand: DevApprovalStand, commitJob: DevJob?) {
+internal fun DevApprovalLine(stand: DevApprovalStand, commitJob: DevJob?, host: DevHost) {
     when (stand) {
         is DevApprovalStand.Approved -> {
             val pushed = commitJob?.commit?.pushed
             DevBanner(
-                devApprovedLine(stand.approval.sha, commitJob?.commit),
+                devApprovedLine(stand.approval.sha, commitJob?.commit, host),
                 if (pushed == false) DevFailed else DevApproved
             )
         }
         is DevApprovalStand.Committing -> DevBanner(
-            "Approved — committing and pushing on the laptop" + (stand.job.progressLast?.let { " · $it" } ?: "…"),
+            "Approved — committing and pushing on ${host.named()}" + (stand.job.progressLast?.let { " · $it" } ?: "…"),
             DevApproved
         )
         is DevApprovalStand.Stopped -> DevBanner("The approval did not land: ${devWhyStopped(stand.job)}", DevFailed)
         DevApprovalStand.NoSnapshot -> DevHint(
             "This job ran without a pre-job snapshot, so its changes cannot be told from your own uncommitted " +
-                "work — commit them on the laptop."
+                "work — commit them on ${host.named()}."
         )
         DevApprovalStand.Ready, DevApprovalStand.None -> Unit
     }
@@ -146,7 +149,7 @@ internal fun DevCommitReport(job: DevJob, history: List<DevJob>) {
         history.firstOrNull { it.id == id }?.let { DevFormat.oneLine(devPlainTitle(it.title), 60) }
     }
     if (covered.isNotEmpty()) Text("Commits the work of: ${covered.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = muted)
-    if (commit.extra.isNotEmpty()) PathList("Files outside the approved work went in too — check them on the laptop:", commit.extra)
+    if (commit.extra.isNotEmpty()) PathList("Files outside the approved work went in too — check them on ${job.host.named()}:", commit.extra)
     if (commit.sha == null && commit.staged.isNotEmpty()) PathList("Left staged, waiting for a commit:", commit.staged)
 }
 
@@ -158,9 +161,9 @@ internal fun DevApproveDialog(vm: DevPopupViewModel, job: DevJob, preview: DevAp
     DevConfirmDialog(
         title = "Approve this work?",
         body = when {
-            preview == null -> if (busy) "Asking the laptop what this would do…" else DevPopupViewModel.LAPTOP_SILENT
+            preview == null -> if (busy) "Asking ${job.host.named()} what this would do…" else devSilent(job.host, null)
             plan == null -> "Not now: ${preview.reason}"
-            else -> devApproveSummary(plan).orEmpty()
+            else -> devApproveSummary(plan, job.host).orEmpty()
         },
         confirmLabel = "Approve",
         confirmColor = DevApproved,

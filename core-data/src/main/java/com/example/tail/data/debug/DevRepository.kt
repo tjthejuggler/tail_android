@@ -1,7 +1,5 @@
 package com.example.tail.data.debug
 
-import android.content.Context
-import android.content.pm.PackageManager
 import com.example.tail.data.debug.DevItemStatus.DRAFT
 import com.example.tail.data.debug.DevItemStatus.PENDING
 import com.example.tail.data.debug.DevItemStatus.REFUSED
@@ -12,59 +10,22 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-
-/** Where the user was when an item was written. */
-data class DevScreen(
-    val label: String,
-    /** A Tail navigation route, or another app's activity class. */
-    val route: String = "",
-    val sourceFile: String = "",
-    val sourceFunctions: String = ""
-) {
-    companion object {
-        /** A Tail screen: its name, file and the composables in it (ScreenContextMapper). */
-        fun forRoute(route: String?): DevScreen {
-            if (route == null) return DevScreen("Tail")
-            val context = ScreenContextMapper.resolve(route)
-            return DevScreen(context.label, route, context.sourceFile, context.sourceFunctions)
-        }
-
-        /** A screen of one of the sister apps: Tail knows the activity, not the source. */
-        fun forActivity(className: String?): DevScreen {
-            val name = className?.takeIf { it.isNotBlank() } ?: return DevScreen("Unknown screen")
-            return DevScreen(DevFormat.activityLabel(name), name)
-        }
-    }
-}
-
-/** What the phone knows right now about its link to the laptop. */
-sealed class DevConnection {
-    object Unknown : DevConnection()
-
-    data class Reachable(val at: Long) : DevConnection()
-
-    data class Unreachable(val reason: String, val at: Long) : DevConnection()
-
-    /** The token is wrong (401/403): nothing will go through until Settings is fixed. */
-    data class NoAccess(val detail: String, val at: Long) : DevConnection()
-}
 
 /**
  * The dev popup's memory and its post office.
@@ -74,11 +35,19 @@ sealed class DevConnection {
  * whenever it can, for as long as the app is alive, and gives up on none of
  * them — a laptop that is off is an item that says "waiting", not a loss.
  *
- * The laptop's answers are kept in [cache], so the history stays readable
- * when the laptop is off. An item the laptop has taken is dropped once its
- * job shows up in that history.
+ * The bridges' answers are kept in [cache], so the history stays readable
+ * when they are off. An item a host has taken is dropped once its job shows
+ * up in that history.
  *
- * [now] is the clock; [advance] it in tests instead of waiting.
+ * Two machines can run jobs ([DevHost]): the laptop, through [api], and the
+ * always-on server, through [server] when the phone has one — which to ask
+ * for what is [DevHosts]' to say. A job belongs to the machine that took
+ * it, and everything about it — its page, a follow-up, an approval — is
+ * asked for there. New work is offered to the server first while
+ * [preferServer] says so and it takes it; otherwise the laptop has it, as
+ * it always did. Without a [server] this is the laptop alone.
+ *
+ * [now] is the clock; advance it in tests instead of waiting.
  */
 class DevRepository(
     val store: DevItemStore,
@@ -89,7 +58,11 @@ class DevRepository(
     /** `(package) -> "1.0, installed 2026-12-22 07:30"`, or null when unknown. */
     private val installedLabel: (String) -> String? = { null },
     val ignored: DevIgnoreList = DevIgnoreList(emptySet()) {},
-    private val newId: () -> String = { UUID.randomUUID().toString() }
+    private val newId: () -> String = { UUID.randomUUID().toString() },
+    /** The always-on server; null where there is none to talk to. */
+    server: DevApi? = null,
+    /** Whether new work is offered to the server before the laptop. */
+    preferServer: () -> Boolean = { true }
 ) {
     /** Bumped whenever an item starts waiting; the outbox loop wakes on a change. */
     private val kicks = MutableStateFlow(0L)
@@ -102,8 +75,14 @@ class DevRepository(
 
     private val outbox: Job
 
-    private val _connection = MutableStateFlow<DevConnection>(DevConnection.Unknown)
-    val connection: StateFlow<DevConnection> = _connection.asStateFlow()
+    /** The machines that run jobs: which to ask for what, and what each last said. */
+    private val hosts = DevHosts(api, server, cache, preferServer, now)
+
+    /** Whether work can get through at all: some host that takes it is answering. */
+    val connection: StateFlow<DevConnection> get() = hosts.connection
+
+    /** What each host last said, for whatever is about a job on that host. */
+    val connections: StateFlow<Map<DevHost, DevConnection>> get() = hosts.connections
 
     /** One line at a time, for a snackbar: "Sent — queued on the laptop". */
     private val _notices = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -161,7 +140,7 @@ class DevRepository(
         }
     }
 
-    /** Send now if the laptop is there, otherwise the item waits for it. */
+    /** Send now if a host is there, otherwise the item waits for one. */
     fun send(id: String): Boolean {
         val item = store.update(id) { if (it.isBlank) it else DevOutbox.again(it).copy(updatedAt = now()) }
         if (item == null || item.isBlank) return false
@@ -181,7 +160,7 @@ class DevRepository(
 
     /**
      * Try the waiting items now instead of at their next turn — when the
-     * popup opens, or the laptop may just have come back.
+     * popup opens, or a host may just have come back.
      */
     fun nudge() {
         store.updateAll { item -> if (item.status == PENDING && item.retryAt > now()) item.copy(retryAt = 0L) else item }
@@ -209,7 +188,7 @@ class DevRepository(
                 status = PENDING, createdAt = now(), updatedAt = now(),
                 screenRoute = screen.route, screenLabel = screen.label,
                 appPackage = parent.appPackage ?: "", appVersion = parent.appVersion ?: "",
-                replyToJobId = parent.id
+                replyToJobId = parent.id, host = parent.host      // asked for where the job is, nowhere else
             )
         )
         kick()
@@ -268,39 +247,71 @@ class DevRepository(
     }
 
     private suspend fun deliver(item: DevItem) {
-        // Not cancellable: a request cut off after the laptop took it would be sent twice
+        // Not cancellable: a request cut off after a host took it would be sent twice
         // were it not for the request id — and the answer must be recorded either way.
         withContext(NonCancellable) {
             val version = item.appPackage.takeIf { it.isNotBlank() }?.let(installedLabel)
             val parentId = item.replyToJobId
-            val reply = if (parentId != null) {
-                api.followup(parentId, item, item.appPackage, version)
+            if (parentId == null) {
+                submit(item, version)
             } else {
-                api.submit(item.project, item, item.appPackage, version)
+                val host = item.host
+                val reply = hosts.api(host).followup(parentId, item, item.appPackage, version)
+                hosts.note(reply, host)
+                settle(item, reply, host)
             }
-            settle(item, reply)
         }
     }
 
-    private fun settle(item: DevItem, reply: DevReply<String>) {
+    /**
+     * New work, offered to the hosts of [DevHosts.submitOrder] until one
+     * takes it. Only the last of them ends the matter: a server that is
+     * silent, or that refuses the request (it does not know the project,
+     * say), hands on to the laptop. A refusal of the token does not — the
+     * laptop has the same one — and when every host is silent the item
+     * waits with every reason.
+     */
+    private suspend fun submit(sent: DevItem, version: String?) {
+        val order = hosts.submitOrder(sent.project)
+        // what it waits for is the first of them, written down for the editor while it waits
+        val first = order.first()
+        val item = if (sent.host == first) sent
+        else store.update(sent.id) { if (it.status == PENDING) it.copy(host = first) else it } ?: sent
+        val silence = ArrayList<String>()
+        for ((index, host) in order.withIndex()) {
+            val reply = hosts.api(host).submit(item.project, item, item.appPackage, version)
+            hosts.note(reply, host)
+            val last = index == order.lastIndex
+            val token = reply is DevReply.Refused && (reply.status == 401 || reply.status == 403)
+            if (reply is DevReply.Ok || last || token) {
+                val whole = if (reply is DevReply.Unreachable && silence.isNotEmpty()) {
+                    DevReply.Unreachable((silence + reply.reason).joinToString("; "))
+                } else reply
+                settle(item, whole, host)
+                return
+            }
+            if (reply is DevReply.Unreachable) silence += reply.reason   // a refusal simply hands on
+        }
+    }
+
+    private fun settle(item: DevItem, reply: DevReply<String>, host: DevHost) {
         val at = now()
-        noteConnection(reply)
         when (reply) {
             is DevReply.Ok -> {
                 val job = try {
-                    DevJobJson.parseJob(JSONObject(reply.value))
+                    DevJobJson.parseJob(JSONObject(reply.value), host)
                 } catch (_: Exception) {
                     null
                 }
                 if (job == null) {
-                    mark(item, DevOutbox.refused(item, UNEXPECTED))
+                    mark(item, DevOutbox.refused(item, unexpected(host)))
                     return
                 }
-                mark(item, DevOutbox.sent(item, job.id, at))
-                _notices.tryEmit("Sent — the laptop has it as \"${DevFormat.oneLine(job.title, 60)}\"")
+                mark(item, DevOutbox.sent(item, job.id, at, host))
+                _notices.tryEmit("Sent — the ${host.key} has it as \"${DevFormat.oneLine(job.title, 60)}\"")
                 scope.launch { refresh(item.project) }      // so the item gives way to its job
             }
-            is DevReply.Refused -> mark(item, DevOutbox.refused(item, reply.detail))
+            is DevReply.Refused -> mark(item, DevOutbox.refused(item.copy(host = host), reply.detail))
             is DevReply.Unreachable -> mark(item, DevOutbox.tryLater(item, reply.reason, at))
         }
     }
@@ -316,77 +327,78 @@ class DevRepository(
         kicks.update { it + 1 }
     }
 
-    private fun noteConnection(reply: DevReply<String>) {
-        val at = now()
-        _connection.value = when (reply) {
-            is DevReply.Ok -> DevConnection.Reachable(at)
-            is DevReply.Unreachable -> DevConnection.Unreachable(reply.reason, at)
-            is DevReply.Refused ->
-                if (reply.status == 401 || reply.status == 403) DevConnection.NoAccess(reply.detail, at)
-                else DevConnection.Reachable(at)
-        }
-    }
+    // ── the hosts ────────────────────────────────────────────────────────────
 
-    // ── the laptop ───────────────────────────────────────────────────────────
-
-    /** Reads the project's history. True when the laptop answered; an item the laptop
-     *  has taken is dropped here, once the job it became is in that history. */
+    /** Reads the project's history from every host that has it. True when one answered; an item
+     *  a host has taken is dropped here, once the job it became is in that history. */
     suspend fun refresh(project: String): Boolean = withContext(Dispatchers.Default) {
-        val reply = api.list(project)
-        noteConnection(reply)
-        val jobs = (reply as? DevReply.Ok)?.value?.let(DevJobJson::parseList)
-        if (jobs == null) return@withContext false
-        cache.putJobs(project, reply.value, now())
-        val ids = jobs.map { it.id }.toSet()
-        store.retain { item ->
+        val answers = coroutineScope {
+            hosts.listing(project).map { host -> async { host to hosts.api(host).list(project) } }.awaitAll()
+        }
+        val ids = HashSet<String>()
+        var answered = false
+        for ((host, reply) in answers) {
+            hosts.note(reply, host)
+            val jobs = (reply as? DevReply.Ok)?.value?.let { DevJobJson.parseList(it, host) } ?: continue
+            answered = true
+            cache.putJobs(project, reply.value, now(), host)
+            jobs.forEach { ids += it.id }
+        }
+        if (answered) store.retain { item ->
             !(item.project == project && item.status == SENT && (item.jobId in ids || item.sentAt < now() - SENT_TTL_MS))
         }
-        true
+        answered
     }
+
+    /** The hosts new work for [project] is offered to — which ones name themselves when it waits. */
+    suspend fun offeredTo(project: String): List<DevHost> = hosts.submitOrder(project)
+
+    /** Whether [host] last answered: a request only it can take waits otherwise. */
+    fun reachable(host: DevHost): Boolean = hosts.reachable(host)
 
     /** The newest state known for a job — its page's, if that was read since the list. */
     fun newest(job: DevJob): DevJob = cache.newest(job)
 
     /**
      * One job whole: its notes, its exact prompt and the full reply. Asked
-     * of the laptop, and its last page meanwhile; null when there never was one.
+     * of the host it is on, and its last page meanwhile; null when there never was one.
      */
     suspend fun openJob(job: DevJob): DevJobDetail? {
-        val reply = api.detail(job.id)
-        noteConnection(reply)
-        if (reply is DevReply.Ok) cache.putDetail(reply.value, now())
+        val reply = hosts.api(job.host).detail(job.id)
+        hosts.note(reply, job.host)
+        if (reply is DevReply.Ok) cache.putDetail(reply.value, now(), job.host)
         return cache.merged(job)
     }
 
     suspend fun cancel(job: DevJob): Boolean {
-        val reply = api.cancel(job.id)
-        noteConnection(reply)
+        val reply = hosts.api(job.host).cancel(job.id)
+        hosts.note(reply, job.host)
         refresh(job.project)                               // the new state at once, either way
         return reply is DevReply.Ok
     }
 
     /** What deleting a finished job would do — and why not, when it cannot. */
     suspend fun deletePreview(job: DevJob): DevReply<DevDeletePreview> {
-        val reply = api.deletePreview(job.id)
-        noteConnection(reply)
+        val reply = hosts.api(job.host).deletePreview(job.id)
+        hosts.note(reply, job.host)
         return when (reply) {
             is DevReply.Ok -> DevJobJson.parseDeletePreview(reply.value)?.let { DevReply.Ok(it) }
-                ?: DevReply.Refused(200, UNEXPECTED)
+                ?: DevReply.Refused(200, unexpected(job.host))
             is DevReply.Refused -> reply
             is DevReply.Unreachable -> reply
         }
     }
 
-    /** Deletes a finished job's record; with [revert], the laptop first puts its changes back. */
+    /** Deletes a finished job's record; with [revert], its host first puts its changes back. */
     suspend fun delete(job: DevJob, revert: Boolean): DevReply<DevDeleteResult> {
-        val reply = api.delete(job.id, revert)
-        noteConnection(reply)
+        val reply = hosts.api(job.host).delete(job.id, revert)
+        hosts.note(reply, job.host)
         return when (reply) {
             is DevReply.Ok -> (try {
                 DevJobJson.parseDeleteResult(JSONObject(reply.value))
             } catch (_: Exception) {
                 null
-            })?.also { cache.forget(it.deleted) }?.let { DevReply.Ok(it) } ?: DevReply.Refused(200, UNEXPECTED)
+            })?.also { cache.forget(it.deleted) }?.let { DevReply.Ok(it) } ?: DevReply.Refused(200, unexpected(job.host))
             is DevReply.Refused -> reply
             is DevReply.Unreachable -> reply
         }
@@ -394,33 +406,34 @@ class DevRepository(
 
     /** What approving a finished job would do — and why not, when it cannot. */
     suspend fun approvePreview(job: DevJob): DevReply<DevApprovePreview> {
-        val reply = api.approvePreview(job.id)
-        noteConnection(reply)
+        val reply = hosts.api(job.host).approvePreview(job.id)
+        hosts.note(reply, job.host)
         return when (reply) {
             is DevReply.Ok -> DevJobJson.parseApprovePreview(reply.value)?.let { DevReply.Ok(it) }
-                ?: DevReply.Refused(200, UNEXPECTED)
+                ?: DevReply.Refused(200, unexpected(job.host))
             is DevReply.Refused -> reply
             is DevReply.Unreachable -> reply
         }
     }
 
     /**
-     * Approves a finished job: the laptop commits its work and pushes it. The
+     * Approves a finished job: its host commits its work and pushes it. The
      * answer is the commit job it queued — kept here at once, so its page
-     * opens even if the laptop goes silent before the next history is read.
+     * opens even if the host goes silent before the next history is read.
      * [note] goes to whoever writes the commit message; blank is none.
      */
     suspend fun approve(job: DevJob, note: String, appPackage: String): DevReply<DevJob> {
         val version = appPackage.takeIf { it.isNotBlank() }?.let(installedLabel)
-        val reply = api.approve(job.id, approvalId(job.id), note.trim(), appPackage, version)
-        noteConnection(reply)
+        val reply = hosts.api(job.host).approve(job.id, approvalId(job.id), note.trim(), appPackage, version)
+        hosts.note(reply, job.host)
         if (reply !is DevReply.Unreachable) approvalIds.remove(job.id)   // answered: a next approval is a new request
         return when (reply) {
             is DevReply.Ok -> (try {
-                DevJobJson.parseJob(JSONObject(reply.value))
+                DevJobJson.parseJob(JSONObject(reply.value), job.host)
             } catch (_: Exception) {
                 null
-            })?.also { cache.putDetail(reply.value, now()) }?.let { DevReply.Ok(it) } ?: DevReply.Refused(200, UNEXPECTED)
+            })?.also { cache.putDetail(reply.value, now(), job.host) }?.let { DevReply.Ok(it) }
+                ?: DevReply.Refused(200, unexpected(job.host))
             is DevReply.Refused -> reply
             is DevReply.Unreachable -> reply
         }
@@ -428,40 +441,67 @@ class DevRepository(
 
     /**
      * The id of the next approval request for [jobId]. Kept for as long as
-     * the laptop has not answered, so a tap that is not sure it landed is
-     * the same request again — and the laptop answers with the commit job it
+     * its host has not answered, so a tap that is not sure it landed is
+     * the same request again — and the host answers with the commit job it
      * already made, rather than making a second one.
      */
     private fun approvalId(jobId: String) = approvalIds.getOrPut(jobId) { newId() }
 
-    /** True when the laptop answered `dev/projects`. */
+    /** True when a host answered `dev/projects`. Each host's answer is kept as its own. */
     suspend fun refreshProjects(): Boolean {
-        val reply = api.projects()
-        noteConnection(reply)
-        val view = (reply as? DevReply.Ok)?.value?.let(DevJobJson::parseProjects) ?: return false
-        cache.setProjects(view)
-        return true
-    }
-
-    suspend fun link(packageName: String, project: String?, directory: String?): DevReply<DevProjectsView> {
-        val reply = api.link(packageName, project, directory)
-        noteConnection(reply)
-        return viewed(reply)
-    }
-
-    suspend fun unlink(packageName: String): DevReply<DevProjectsView> {
-        val reply = api.unlink(packageName)
-        noteConnection(reply)
-        return viewed(reply)
-    }
-
-    private fun viewed(reply: DevReply<String>): DevReply<DevProjectsView> = when (reply) {
-        is DevReply.Ok -> {
-            val view = DevJobJson.parseProjects(reply.value)
-            if (view == null) DevReply.Refused(200, UNEXPECTED) else DevReply.Ok(view).also { cache.setProjects(view) }
+        val answers = coroutineScope {
+            hosts.withServer().map { host -> async { host to hosts.api(host).projects() } }.awaitAll()
         }
-        is DevReply.Refused -> reply
-        is DevReply.Unreachable -> reply
+        var answered = false
+        for ((host, reply) in answers) {
+            hosts.note(reply, host)
+            val view = (reply as? DevReply.Ok)?.value?.let { DevJobJson.parseProjectsOrNull(it, host) } ?: continue
+            answered = true
+            cache.setProjects(view, host)
+        }
+        return answered
+    }
+
+    /**
+     * `POST dev/projects/link` where it applies: a candidate where it was
+     * found, a project by name on every host that has it — so the app
+     * opens the same project whichever machine is asked.
+     */
+    suspend fun link(packageName: String, project: String?, directory: String?): DevReply<DevProjectsView> {
+        val targets = if (directory != null) {
+            listOf(cache.projects.value.candidates.firstOrNull { it.directory == directory }?.host ?: DevHost.LAPTOP)
+        } else {
+            hosts.listingByName(project)
+        }
+        return ask(targets) { it.link(packageName, project, directory) }
+    }
+
+    /** The app opens Quick Capture again — on every host that had it linked. */
+    suspend fun unlink(packageName: String): DevReply<DevProjectsView> =
+        ask(hosts.linkedTo(packageName)) { it.unlink(packageName) }
+
+    /** Asks every host in turn and keeps each one's new view: the merged view once one took
+     *  it, otherwise the last refusal. */
+    private suspend fun ask(to: List<DevHost>, call: suspend (DevApi) -> DevReply<String>): DevReply<DevProjectsView> {
+        var failure: DevReply<String>? = null
+        var taken = false
+        for (host in to) {
+            val reply = call(hosts.api(host))
+            hosts.note(reply, host)
+            val view = (reply as? DevReply.Ok)?.value?.let { DevJobJson.parseProjectsOrNull(it, host) }
+            if (view != null) {
+                taken = true
+                cache.setProjects(view, host)
+            } else {
+                failure = if (reply is DevReply.Ok) DevReply.Refused(200, unexpected(host)) else reply
+            }
+        }
+        return when {
+            taken -> DevReply.Ok(cache.projects.value)
+            failure is DevReply.Refused -> failure
+            failure is DevReply.Unreachable -> failure
+            else -> DevReply.Refused(200, UNEXPECTED)
+        }
     }
 
     companion object {
@@ -472,6 +512,10 @@ class DevRepository(
         const val SENT_TTL_MS = 7 * 24 * 60 * 60_000L
         const val UNEXPECTED = "the laptop sent a reply this app does not understand"
 
+        /** The same of another host — a 200 whose body is nothing this app can read. */
+        fun unexpected(host: DevHost): String =
+            if (host == DevHost.LAPTOP) UNEXPECTED else "the ${host.key} sent a reply this app does not understand"
+
         @Volatile
         private var instance: DevRepository? = null
 
@@ -480,32 +524,8 @@ class DevRepository(
          * side key when no Tail activity is alive, so it cannot hang off
          * MainActivity; and the outbox must outlive any one popup.
          */
-        fun get(context: Context): DevRepository = instance ?: synchronized(this) {
-            instance ?: build(context.applicationContext).also { instance = it }
-        }
-
-        private fun build(context: Context): DevRepository {
-            val prefs = DebugPreferences(context)
-            prefs.cleanLegacyOnce(context)
-            return DevRepository(
-                store = DevItemStore(prefs.loadDevItems()) { prefs.saveDevItems(it) },
-                cache = DevCache({ prefs.devCacheJson }, { prefs.devCacheJson = it }),
-                api = DevJobClient(context),
-                scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
-                installedLabel = { packageName -> installedLabel(context, packageName) },
-                ignored = DevIgnoreList(prefs.ignoredApps) { prefs.ignoredApps = it }
-            )
-        }
-
-        /** `1.0, installed 2026-12-22 07:30` — tells the agent which build the phone runs. */
-        private fun installedLabel(context: Context, packageName: String): String? = try {
-            val info = context.packageManager.getPackageInfo(packageName, 0)
-            val installed = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(info.lastUpdateTime))
-            "${info.versionName}, installed $installed"
-        } catch (_: PackageManager.NameNotFoundException) {
-            null
-        } catch (_: Exception) {
-            null
+        fun get(context: android.content.Context): DevRepository = instance ?: synchronized(this) {
+            instance ?: buildDevRepository(context.applicationContext).also { instance = it }
         }
     }
 }

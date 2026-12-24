@@ -52,6 +52,7 @@ import com.example.tail.data.debug.OWN_PACKAGE
 import com.example.tail.data.debug.DevApprovalStand
 import com.example.tail.data.debug.DevApprovals
 import com.example.tail.data.debug.DevFormat
+import com.example.tail.data.debug.DevHost
 import com.example.tail.data.debug.DevItemJson
 import com.example.tail.data.debug.DevJob
 import com.example.tail.data.debug.DevJobNote
@@ -59,7 +60,7 @@ import com.example.tail.data.debug.DevJobState
 import com.example.tail.data.debug.ForegroundApps
 
 /**
- * One job on its own: what was asked, what the laptop did about it, the
+ * One job on its own: what was asked, what its host did about it, the
  * whole reply, the exact prompt the agent was given — and a way to tell
  * the agent what to change.
  */
@@ -110,7 +111,13 @@ fun DevJobPage(vm: DevPopupViewModel, id: String) {
             }
         }
         if (job == null) {
-            DevEmpty("Not read yet", "The laptop has not said anything about this job. It will show here when the laptop is on.")
+            // what is known may be only the item it was — which still says which machine took it
+            val host = vm.jobKnown(id)?.host ?: DevHost.LAPTOP
+            DevEmpty(
+                "Not read yet",
+                "The ${host.key} has not said anything about this job. " +
+                    (if (host == DevHost.LAPTOP) "It will show here when the laptop is on." else "It will show here when the server answers.")
+            )
             return
         }
         // where its work stands on the way to the remote — from git, by the bridge's reading
@@ -181,7 +188,7 @@ fun DevJobPage(vm: DevPopupViewModel, id: String) {
                     // an approval is not a conversation: no "Try again" on a commit job
                     if (!job.isCommit) {
                         Button(onClick = { vm.tryAgain() }) { Text("Try again") }
-                        // the laptop is asked first what this would commit and push
+                        // the job's host is asked first what this would commit and push
                         if (stand is DevApprovalStand.Ready || stand is DevApprovalStand.Stopped) {
                             OutlinedButton(
                                 onClick = { confirmApprove = true; vm.askApprove(job) },
@@ -190,7 +197,7 @@ fun DevJobPage(vm: DevPopupViewModel, id: String) {
                             ) { Text(if (stand is DevApprovalStand.Stopped) "Approve again" else "Approve") }
                         }
                     }
-                    // the record goes for good; the laptop is asked first what this would do
+                    // the record goes for good; the job's host is asked first what this would do
                     OutlinedButton(
                         onClick = { revertToo = false; confirmDelete = true; vm.askDelete(job) },
                         enabled = !busy
@@ -204,14 +211,14 @@ fun DevJobPage(vm: DevPopupViewModel, id: String) {
 
             if (!job.isCommit) {
                 Spacer(Modifier.size(4.dp))
-                DevApprovalLine(stand, commitJob)
+                DevApprovalLine(stand, commitJob, job.host)
             }
 
             // ── what was asked ────────────────────────────────────────────────
             DevSection("What was asked")
             val notes = page?.notes
             if (notes.isNullOrEmpty()) {
-                Text("The full request is on the laptop; this is what the list knows of it.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("The full request is on the ${job.host.key}; this is what the list knows of it.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
                 for ((n, note) in notes.withIndex()) {
                     if (n > 0) Spacer(Modifier.size(8.dp))
@@ -224,7 +231,9 @@ fun DevJobPage(vm: DevPopupViewModel, id: String) {
             if (!reply.isNullOrBlank()) {
                 DevSection(if (job.state == DevJobState.FAILED) "What the agent said" else "Result")
                 DevMarkdownText(reply)
-                if (page == null) DevHint("First lines only — read this job with the laptop on for the rest.")
+                if (page == null) {
+                    DevHint("First lines only — read this job while the ${job.host.key} is ${if (job.host == DevHost.LAPTOP) "on" else "answering"} for the rest.")
+                }
             }
             job.error?.takeIf { it.isNotBlank() }?.let { error ->
                 DevSection("Error")
@@ -309,11 +318,11 @@ fun DevJobPage(vm: DevPopupViewModel, id: String) {
         DevConfirmDialog(
             title = "Delete this job?",
             body = when {
-                plan == null -> if (busy) "Asking the laptop what this would do…" else DevPopupViewModel.LAPTOP_SILENT
+                plan == null -> if (busy) "Asking ${job.host.named()} what this would do…" else devSilent(job.host, null)
                 !canDelete -> "Not yet: ${plan.reason}"
                 else -> "Its record leaves the history for good" +
                     (if (job.children.isNotEmpty()) ", with the ${job.children.size} follow-up(s) and approval(s) filed on it" else "") +
-                    ". The agent's own session stays on the laptop."
+                    ". The agent's own session stays on the ${job.host.key}."
             },
             confirmLabel = if (revert) "Delete and revert" else "Delete",
             onConfirm = { confirmDelete = false; if (canDelete) vm.deleteJob(job, revert) },
@@ -373,12 +382,15 @@ fun DevJobPage(vm: DevPopupViewModel, id: String) {
     }
 }
 
-private fun devJobSubtitle(job: DevJob): String = when (job.state) {
-    DevJobState.RUNNING -> "Running · ${DevFormat.elapsed(job.elapsedSec)}"
-    DevJobState.QUEUED -> devStateLabel(DevJobState.QUEUED, job.position)
-    DevJobState.DONE -> "Done in ${DevFormat.elapsed(job.elapsedSec)}"
-    DevJobState.FAILED -> "Failed after ${DevFormat.elapsed(job.elapsedSec)}"
-    DevJobState.CANCELLED -> "Cancelled"
+private fun devJobSubtitle(job: DevJob): String {
+    val state = when (job.state) {
+        DevJobState.RUNNING -> "Running · ${DevFormat.elapsed(job.elapsedSec)}"
+        DevJobState.QUEUED -> devStateLabel(DevJobState.QUEUED, job.position)
+        DevJobState.DONE -> "Done in ${DevFormat.elapsed(job.elapsedSec)}"
+        DevJobState.FAILED -> "Failed after ${DevFormat.elapsed(job.elapsedSec)}"
+        DevJobState.CANCELLED -> "Cancelled"
+    }
+    return "$state · on ${job.host.named()}"            // the laptop or the server: the page is asked of that one
 }
 
 /** One note a job was filed with: its kind, its words, and where the user was. */

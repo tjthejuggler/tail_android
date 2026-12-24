@@ -1,5 +1,6 @@
 package com.example.tail
 
+import com.example.tail.data.debug.DevHost
 import com.example.tail.data.debug.DevItem
 import com.example.tail.data.debug.DevItemJson
 import com.example.tail.data.debug.DevItemStatus
@@ -49,6 +50,18 @@ class DevItemJsonTest {
     fun `a follow-up keeps the job it answers`() {
         val follow = item("and the spacing").copy(replyToJobId = "20261222T090000Z-ab12cd", type = DevItemType.NOTE)
         assertEquals(follow, DevItemJson.decode(DevItemJson.encode(listOf(follow))).single())
+    }
+
+    @Test
+    fun `an item carries the machine it belongs to - one from before there was a server was the laptop's`() {
+        val onServer = item().copy(host = DevHost.SERVER)
+        assertEquals(onServer, DevItemJson.decode(DevItemJson.encode(listOf(onServer))).single())
+        assertEquals("server", JSONArray(DevItemJson.encode(listOf(onServer))).getJSONObject(0).getString("host"))
+        assertEquals("laptop", JSONArray(DevItemJson.encode(listOf(item()))).getJSONObject(0).getString("host"))
+        // stored before the field existed
+        val old = JSONArray().put(JSONArray(DevItemJson.encode(listOf(item()))).getJSONObject(0).apply { remove("host") }).toString()
+        assertEquals(DevHost.LAPTOP, DevItemJson.decode(old).single().host)
+        assertEquals(DevHost.LAPTOP, DevItemJson.decode("""[{"id": "x", "project": "tail", "text": "t", "host": "mars"}]""").single().host)
     }
 
     @Test

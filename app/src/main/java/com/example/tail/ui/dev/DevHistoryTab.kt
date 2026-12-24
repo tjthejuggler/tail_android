@@ -48,15 +48,17 @@ internal fun devPlainTitle(title: String): String =
     title.removePrefix(DevJobJson.APPROVAL_TITLE).replace(TITLE_PREFIX, "")
 
 /**
- * The History tab: every job the laptop has run for this project, read
- * when the laptop is there and kept for when it is not. What is running
- * comes first; the rest follows, newest first, each with its follow-ups.
+ * The History tab: every job run for this project — on the laptop, on the
+ * server — read while a machine is there and kept for when none is. What
+ * is running comes first; the rest follows, newest first, each with its
+ * follow-ups.
  */
 @Composable
 fun DevHistoryTab(vm: DevPopupViewModel) {
     val history by vm.history.collectAsState()
     val readAt by vm.historyReadAt.collectAsState()
     val connection by vm.connection.collectAsState()
+    val known by vm.hostConnections.collectAsState()
     val busy by vm.busy.collectAsState()
     val bridgeReason by vm.bridgeReason.collectAsState()
     val projectInfo by vm.projectInfo.collectAsState()
@@ -69,9 +71,10 @@ fun DevHistoryTab(vm: DevPopupViewModel) {
     val offline = connection !is DevConnection.Reachable
     val readAtTime = readAt
     val header = when {
-        readAtTime == null -> "Not read from the laptop yet"
-        offline -> "Last read ${DevFormat.ago(readAtTime, now)} · laptop offline"
-        else -> "Read from the laptop ${DevFormat.ago(readAtTime, now)}"
+        readAtTime == null -> "Not read yet"
+        // the pill's words for whichever machines are silent: "laptop offline", "laptop + server offline"
+        offline -> "Last read ${DevFormat.ago(readAtTime, now)} · ${devPillLabel(connection, known).lowercase()}"
+        else -> "Read ${DevFormat.ago(readAtTime, now)}"
     }
 
     LazyColumn(
@@ -91,16 +94,16 @@ fun DevHistoryTab(vm: DevPopupViewModel) {
                 }
             }
         }
-        bridgeReason?.let { reason -> item { DevBanner("The laptop cannot run jobs right now: $reason", DevQueued) } }
+        bridgeReason?.let { reason -> item { DevBanner("Jobs cannot run right now: $reason", DevQueued) } }
         projectInfo?.takeIf { !it.available }?.let { project ->
-            item { DevBanner(project.reason ?: "This project is not ready on the laptop yet.", DevFailed) }
+            item { DevBanner(project.reason ?: "This project is not ready yet.", DevFailed) }
         }
         if (history.isEmpty()) {
             item {
                 DevEmpty(
                     if (readAtTime == null) "Nothing read yet" else "No jobs yet",
                     if (readAtTime == null) {
-                        "The laptop has not answered. When it does, the jobs it has run for this project show here."
+                        "No machine has answered. When one does, the jobs it has run for this project show here."
                     } else {
                         "Describe a bug or feature under New and send it: the laptop fixes it, builds, and installs the result on this phone."
                     }
@@ -164,6 +167,9 @@ internal fun DevJobRow(job: DevJob, now: Long, nested: Boolean = false, onClick:
                     Spacer(Modifier.size(6.dp))
                 }
                 DevChip(devStateLabel(state, job.position), devStateColor(state))
+                // which machine ran it: the laptop's jobs and the server's share one history
+                Spacer(Modifier.size(6.dp))
+                DevChip(job.host.key, DevCancelled)
                 // where its work stands, once an approval was filed: committed and pushed, or on its way
                 DevApprovals.badge(job)?.let { badge ->
                     Spacer(Modifier.size(6.dp))

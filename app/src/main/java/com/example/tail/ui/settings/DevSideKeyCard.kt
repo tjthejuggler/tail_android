@@ -28,6 +28,9 @@ import com.example.tail.data.debug.ForegroundApps
  * and the dev popup opens for that app, instead of Quick Capture. Separate
  * from the debug bubble — either works without the other. Below the
  * switch, the apps marked "not my app", to undo.
+ *
+ * Under it, where new jobs go: the always-on server first, when it is set
+ * up (Remote server URL in Settings), or the laptop alone.
  */
 @Composable
 fun DevSideKeyCard(debugPrefs: DebugPreferences, devRepo: DevRepository) {
@@ -35,6 +38,7 @@ fun DevSideKeyCard(debugPrefs: DebugPreferences, devRepo: DevRepository) {
     val snapshot by debugPrefs.snapshot.collectAsState()
     val ignored by devRepo.ignored.apps.collectAsState()
     val enabled = snapshot.devSideKeyEnabled
+    val onServer = snapshot.devJobsOnServer
 
     Column(
         modifier = Modifier.fillMaxWidth()
@@ -42,7 +46,7 @@ fun DevSideKeyCard(debugPrefs: DebugPreferences, devRepo: DevRepository) {
         Text("🔧 Dev popup on side key", fontWeight = FontWeight.Bold, fontSize = 16.sp)
         Text(
             "Hold the side key in one of your own apps to open its dev popup — a bug or feature " +
-                "typed there is run by the laptop, built, and installed back on this phone. " +
+                "typed there is run on the laptop, built, and installed back on this phone. " +
                 "Everywhere else, and on the lock screen, the side key is Quick Capture as before.",
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -64,6 +68,30 @@ fun DevSideKeyCard(debugPrefs: DebugPreferences, devRepo: DevRepository) {
             Switch(
                 checked = enabled,
                 onCheckedChange = { debugPrefs.devSideKeyEnabled = it }
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Run new dev jobs on the server", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    if (onServer) {
+                        "On — a new job goes to the server first, when it is set up and has the " +
+                            "project; the laptop takes what it does not"
+                    } else {
+                        "Off — new jobs go to the laptop, as before"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = onServer,
+                onCheckedChange = { debugPrefs.devJobsOnServer = it }
             )
         }
 
