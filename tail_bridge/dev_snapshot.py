@@ -20,6 +20,10 @@ After a bad job, from the project's directory::
     git diff <sha>                  # what the job changed
     git checkout <sha> -- .         # every file back to how it was (this stages them)
 
+…or from the phone: deleting the job's record offers to revert it, which
+is [revert] here — every file that differs from the snapshot is written
+back or removed, and the user's index is left as it is.
+
 Only the newest jobs keep their snapshot (``DEV_SNAPSHOT_KEEP``, default 30);
 older refs are deleted when the job store prunes, and git's own gc reclaims
 what they alone referenced.
@@ -32,7 +36,7 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Iterable, List, Optional, Tuple
 
 NAMESPACE = "refs/tail-bridge/dev-jobs"
 GIT_TIMEOUT_SEC = 120
@@ -74,6 +78,70 @@ def take(repo: Path, job_id: str) -> dict:
         return {"ref": ref_for(job_id), "sha": sha}
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def is_repo(repo: Path) -> bool:
+    """Whether [repo] is inside a git repository at all."""
+    return _git(repo, None, "rev-parse", "--git-dir", check=False) is not None
+
+
+def take_if_repo(repo: Path, job_id: str) -> Optional[dict]:
+    """[take] where there is a repository to snapshot; None where there is
+    not. A project that has no git yet still gets its jobs — the agent is
+    simply told so, and the job runs without this safety net."""
+    return take(repo, job_id) if is_repo(repo) else None
+
+
+CHUNK = 40                      # paths per command, so no command line grows unbounded
+
+
+def changed(repo: Path, sha: str) -> List[Tuple[str, str]]:
+    """What differs between the snapshot [sha] and the working tree now —
+    the job's work, and anything else changed since, untracked files
+    included: ``(status, path)`` with path relative to the repository root.
+    An `A` is a file that did not exist when the snapshot was taken."""
+    repo = Path(repo).resolve()
+    tmp = tempfile.mkdtemp(prefix="tail-dev-snapshot-")
+    try:
+        env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tmp, "index"))
+        _git(repo, env, "add", "--all", "--", ".")
+        tree = _git(repo, env, "write-tree") or ""
+        out = _git(repo, None, "diff-tree", "-r", "--name-status", "--no-renames", "-z",
+                   sha, tree) or ""
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    fields = out.split("\0")
+    return [(fields[i], fields[i + 1]) for i in range(0, len(fields) - 1, 2)]
+
+
+def revert(repo: Path, sha: str) -> List[str]:
+    """Put the working tree back to the snapshot [sha], for every file that
+    differs from it: files changed or deleted since are written back as
+    they were, files created since are removed. Ignored files (build
+    output) are left. The user's index is not touched, so what was
+    uncommitted before the job is uncommitted again. Returns the paths."""
+    repo = Path(repo).resolve()
+    back, gone = [], []
+    for status, path in changed(repo, sha):
+        (gone if status == "A" else back).append(path)
+    tmp = tempfile.mkdtemp(prefix="tail-dev-snapshot-")
+    try:
+        env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tmp, "index"))
+        _git(repo, env, "read-tree", sha)
+        for start in range(0, len(back), CHUNK):
+            _git(repo, env, "checkout-index", "-f", "--", *back[start:start + CHUNK])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    for path in gone:
+        target = repo / path
+        if target.is_file() or target.is_symlink():
+            target.unlink()
+        # a directory in its place (a submodule): left alone
+        folder = target.parent
+        while folder != repo and not any(folder.iterdir()):   # a folder that held only new files
+            folder.rmdir()
+            folder = folder.parent
+    return sorted(back + gone)
 
 
 def forget(repo: Path, job_id: str) -> bool:

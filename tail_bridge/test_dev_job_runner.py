@@ -199,6 +199,57 @@ class PromptTest(unittest.TestCase):
         self.assertIn("Fixed it.", prompt.restart_prompt(self.project, done, "and now y", {"filed": "t"}))
 
 
+    # ── the run that commits an approved job ──────────────────────────────────
+
+    PROJECT = prompt.Project("tail", Path("/p/tail"), "")
+    COVERED = [{"title": "[BUG] The watch icon",
+                "notes": [{"noteText": "make it black and white"}],
+                "reply": "Fixed the tint."}]
+
+    def test_the_commit_prompt_says_what_is_staged_who_asked_and_where_it_goes(self):
+        plan = {"pending": 2, "unpushed": 1, "branch": "main", "upstream": "origin/main", "remote": "origin",
+                "files": [{"path": "app/a.kt", "status": "M", "add": 12, "del": 3},
+                          {"path": "app/b.kt", "status": "A", "add": 40, "del": 0}]}
+        text = prompt.commit_prompt(self.PROJECT, self.COVERED, plan, "say it fixes the banner")
+        self.assertIn("the commit, then the push.", text)
+        self.assertIn("## Staged files (2)", text)                 # what the bridge staged, and nothing else may go in
+        self.assertIn("- [M] `app/a.kt` (+12 -3)", text)
+        self.assertIn("- [A] `app/b.kt` (+40)", text)               # nothing deleted: one count, no gap
+        plan["files"].append({"path": "bin.dat", "status": "M", "add": 0, "del": 0})
+        self.assertIn("- [M] `bin.dat`", prompt.commit_prompt(self.PROJECT, self.COVERED, plan))   # binary: no counts at all
+        self.assertIn("### 1. [BUG] The watch icon", text)         # why: the jobs it speaks for
+        self.assertIn("- Asked: make it black and white", text)
+        self.assertIn("- Done: Fixed the tint.", text)
+        self.assertIn("## The user's note with the approval\nsay it fixes the banner", text)
+        self.assertIn("Push: `git push` — with no arguments: it pushes `main` to its upstream, `origin/main`.", text)
+        for must in ("git commit -m", "Everything else is refused", "no `$`", "this repository's own style"):
+            self.assertIn(must, text)
+        # an ordinary commit of the work, worded as the prompt's sentence (which wraps across lines)
+        self.assertIn("It is an ordinary commit: no mention of phones, notes, jobs, approvals or the bridge, "
+                      "and no trailers.", " ".join(text.split()))
+        self.assertNotIn("## No git", text)
+
+    def test_the_push_step_matches_the_branch_and_a_push_only_run_commits_nothing(self):
+        bare = prompt.commit_prompt(self.PROJECT, [], {"pending": 0, "unpushed": 2, "branch": "main",
+                                                      "upstream": "origin/main", "remote": "origin"})
+        self.assertIn("the push of commits that are already made.", bare)
+        self.assertNotIn("## Staged files", bare)
+        self.assertNotIn("## The commit message", bare)
+        self.assertIn("1. Push: `git push`", bare)                 # pushing is its only step
+
+        new_branch = prompt.commit_prompt(self.PROJECT, self.COVERED,
+                                          {"pending": 1, "branch": "feature", "remote": "origin",
+                                           "files": [{"path": "a", "status": "A", "add": 1, "del": 0}]})
+        self.assertIn("Push: `git push -u origin feature` — the branch has no upstream yet, "
+                      "and this push sets it.", new_branch)
+
+        local = prompt.commit_prompt(self.PROJECT, self.COVERED,
+                                     {"pending": 1, "branch": "main", "remote": None,
+                                      "files": [{"path": "a", "status": "A", "add": 1, "del": 0}]})
+        self.assertIn("Push: Nothing: this repository has no remote, so there is nothing to push.", local)
+        self.assertNotIn("## The user's note", local)              # no note, no section
+
+
 class RuleSetTest(unittest.TestCase):
     """What an unattended job may never do — and how the rules reach OpenCode."""
 
@@ -346,6 +397,19 @@ class RunOpencodeTest(unittest.TestCase):
         self.assertIn({"action": "shell", "resource": "git push *", "effect": "deny"},
                       config["permissions"])
         self.assertEqual(config["agents"]["build"]["permissions"], config["permissions"])
+
+    def test_a_commit_run_carries_the_allow_list_and_is_asked_for_nothing(self):
+        """The run that commits an approved job: its own rules, and no --auto —
+        whatever they do not name is refused, not put to the user."""
+        self._run(rules=runner.COMMIT_RULES, auto=False)
+        argv = self._argv()
+        self.assertNotIn("--auto", argv)
+        for flag in ("--standalone", "--agent", "--model", "--format"):   # the rest is any other run
+            self.assertIn(flag, argv)
+        config = json.loads(json.loads(self.report.read_text())["config"])
+        self.assertEqual(config["permissions"], runner.COMMIT_RULES)       # at the top level, subagents included
+        self.assertEqual(config["agents"]["build"]["permissions"], runner.COMMIT_RULES)
+        self.assertNotIn({"action": "shell", "resource": "git stash*", "effect": "deny"}, config["permissions"])
 
     def test_nonzero_exit_reports_code_and_stderr(self):
         out = self._run(mode="fail")

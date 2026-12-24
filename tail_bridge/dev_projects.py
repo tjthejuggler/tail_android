@@ -253,12 +253,13 @@ class Registry:
                 reason = None
                 if not p.directory.is_dir():
                     reason = f"the checkout is missing on this machine: {p.directory}"
-                elif not (p.directory / ".git").exists():
-                    reason = "not a git repository yet — jobs are refused until it has `git init`"
+                # no git is not a reason to refuse: the job runs without a
+                # snapshot, and the agent is told (dev_jobs.NO_GIT)
                 projects.append({"name": name, "directory": str(p.directory),
                                  "packages": list(p.packages),
                                  "application_ids": application_ids(p.directory)
                                  if p.directory.is_dir() else [],
+                                 "git": (p.directory / ".git").exists() if p.directory.is_dir() else False,
                                  "available": reason is None, "reason": reason})
             return {"projects": projects, "candidates": list(self.candidates())}
 

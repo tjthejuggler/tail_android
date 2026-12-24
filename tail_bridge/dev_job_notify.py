@@ -36,6 +36,14 @@ def _body(job: dict) -> str:
     sha = (job.get("snapshot") or {}).get("sha")
     if sha:
         body += f" · pre-job snapshot {sha[:10]}"
+    commit = job.get("commit")
+    if commit:                               # an approval: what git said afterwards
+        body += "\n\n" + (f"committed {commit.get('sha')}" if commit.get("new_commits")
+                          else "nothing new committed")
+        if commit.get("pushed"):
+            body += f", pushed to {commit.get('upstream')}"
+        elif commit.get("pushed") is False:
+            body += ", not on the remote"
     return body
 
 
@@ -62,7 +70,7 @@ def note(job: dict, dashboard: Any = None) -> None:
     dashboard.note("bridge", "dev_job_done",
                    f"Dev job {state}: {(job.get('title') or '')[:60]}",
                    {"job": job.get("id"), "state": state, "elapsed_sec": job.get("elapsed_sec"),
-                    "session": job.get("session")})
+                    "session": job.get("session"), "commit": job.get("commit")})
 
 
 def report_finished(job: dict) -> None:

@@ -66,6 +66,25 @@ class NotifyTest(unittest.TestCase):
         self.assertIn("critical", cmd)
         self.assertIn("Dev job FAILED: [BUG] the icon", cmd)
 
+    def test_an_approval_says_what_git_reported_afterwards(self):
+        class Dashboard:
+            notes = []
+            note = lambda self, *a: self.notes.append(a)
+        commit = {"sha": "abc1234", "subject": "phone: fix it", "new_commits": 1, "pushed": True,
+                  "upstream": "origin/main", "extra": [], "staged": []}
+        job = self._job(title="Commit and push approved work: [BUG] the icon", snapshot=None,
+                        reply="abc1234 phone: fix it\npushed to origin/main", commit=commit)
+        dev_job_notify.note(job, Dashboard())
+        self.assertEqual(Dashboard.notes[-1][3]["commit"], commit)
+        dev_job_notify.notify(job)
+        self.assertTrue(self.sent[0][-1].endswith("\n\n2m 05s\n\ncommitted abc1234, pushed to origin/main"))
+
+    def test_an_approval_whose_push_did_not_land_says_so(self):
+        job = self._job(snapshot=None, commit={"sha": "abc1234", "new_commits": 1, "pushed": False,
+                                               "upstream": "origin/main"})
+        dev_job_notify.notify(job)
+        self.assertTrue(self.sent[0][-1].endswith("\n\ncommitted abc1234, not on the remote"))
+
     def test_notifications_can_be_switched_off(self):
         with unittest.mock.patch.object(dev_job_notify, "NOTIFY_ENABLED", False):
             self.assertFalse(dev_job_notify.notify(self._job()))
@@ -221,7 +240,11 @@ class EndpointTest(unittest.TestCase):
         paths = [r.path for r in self.bs.app.routes if r.path.startswith("/api/v1/dev/jobs")]
         self.assertEqual(paths, ["/api/v1/dev/jobs/latest", "/api/v1/dev/jobs",
                                  "/api/v1/dev/jobs/{job_id}", "/api/v1/dev/jobs/{job_id}/followup",
-                                 "/api/v1/dev/jobs/{job_id}/cancel"])
+                                 "/api/v1/dev/jobs/{job_id}/cancel",
+                                 "/api/v1/dev/jobs/{job_id}/delete",
+                                 "/api/v1/dev/jobs/{job_id}",
+                                 "/api/v1/dev/jobs/{job_id}/approve",
+                                 "/api/v1/dev/jobs/{job_id}/approve"])
         route = next(r for r in self.bs.app.routes if r.path == "/api/v1/dev/opencode")
         self.assertEqual(route.status_code, 202)
 

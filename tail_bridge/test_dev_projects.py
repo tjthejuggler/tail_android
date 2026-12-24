@@ -144,13 +144,15 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual([c["name"] for c in view["candidates"]], ["pack", "wags"])
         self.assertEqual({c["name"]: c["git"] for c in view["candidates"]}, {"pack": True, "wags": False})
 
-    def test_a_missing_checkout_or_no_git_is_reported_not_crashed(self):
+    def test_a_missing_checkout_is_reported_and_no_git_is_only_noted(self):
         registry = self.registry()
         registry.link("com.example.wags", directory=str(self.wags))
         by_name = {p["name"]: p for p in registry.view()["projects"]}
-        self.assertFalse(by_name["wags"]["available"])
-        self.assertIn("git init", by_name["wags"]["reason"])
+        self.assertTrue(by_name["wags"]["available"])         # no git is no reason to refuse a job
+        self.assertFalse(by_name["wags"]["git"])
+        self.assertIsNone(by_name["wags"]["reason"])
         self.assertTrue(by_name["tail"]["available"])
+        self.assertTrue(by_name["tail"]["git"])
         self.assertIsNone(by_name["tail"]["reason"])
         shutil.rmtree(self.root / "Studio" / "tail")
         tail, = [p for p in registry.view()["projects"] if p["name"] == "tail"]

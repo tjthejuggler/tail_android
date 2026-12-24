@@ -19,7 +19,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from dev_worker import CANCELLED, FAILED, FINISHED, QUEUED, RUNNING, now
 
@@ -28,6 +28,7 @@ log = logging.getLogger(__name__)
 HISTORY_MAX = 200            # finished jobs kept in the store
 SNAPSHOT_KEEP = 30           # newest jobs that keep their pre-job snapshot
 REPLY_BRIEF_CHARS = 280      # the history list sends this much of a reply; the detail all
+COMMIT_KIND = "commit"       # the job that commits and pushes an approved job's work
 
 
 def _since(iso: Optional[str]) -> float:
@@ -173,6 +174,42 @@ class JobStore:
             self._save()
             return self._view(job)
 
+    def remove(self, job_id: str) -> List[str]:
+        """Delete a job and everything filed on it, follow-ups and approvals
+        alike, with their snapshots. Returns the ids that went, oldest first."""
+        with self._lock:
+            gone = [job_id, *self.children(job_id)]
+            for job in self._jobs:
+                if job.get("id") in gone:
+                    self._drop_snapshot(job)      # nothing refers to the ref any more
+            self._jobs = [j for j in self._jobs if j.get("id") not in gone]
+            self._save()
+            return gone
+
+    def children(self, job_id: str) -> List[str]:
+        """The ids of the follow-ups and approvals on [job_id], under those too."""
+        with self._lock:
+            self._ensure()
+            found: List[str] = []
+            for job in self._jobs:                 # oldest first, so a child of a child is met after it
+                if job.get("parent_id") in (job_id, *found):
+                    found.append(job["id"])
+            return found
+
+    def ran_after(self, job: dict) -> List[dict]:
+        """The jobs of the same project, recorded after [job], that have
+        started: their work lies on top of its."""
+        with self._lock:
+            self._ensure()
+            later = False
+            found: List[dict] = []
+            for other in self._jobs:
+                if other is job:
+                    later = True
+                elif later and other.get("project") == job.get("project") and other.get("started"):
+                    found.append(other)
+            return found
+
     def record(self, job_id: str) -> Optional[dict]:
         """The stored job itself (notes and prompt included)."""
         with self._lock:
@@ -244,6 +281,47 @@ class JobStore:
             self._save()
             return self._view(job)
 
+    # ── approving ───────────────────────────────────────────────────────────
+    # An approval of a finished job is a job of its own (kind COMMIT_KIND,
+    # parent = the job approved). It commits the work of every job of that
+    # project not yet approved and pushes; those jobs then carry `approved`.
+
+    def unapproved(self, project: str) -> List[dict]:
+        """The finished jobs of [project] an approval speaks for — not commit
+        jobs, none with an approval on it, and only those that still have
+        their pre-job snapshot: a job without one cannot be told apart from
+        the user's own uncommitted work, so an approval must neither commit
+        in its name nor mark it approved. Oldest first."""
+        with self._lock:
+            self._ensure()
+            return [j for j in self._jobs if j.get("project") == project
+                    and j.get("state") in FINISHED and j.get("kind") != COMMIT_KIND
+                    and not j.get("approved") and (j.get("snapshot") or {}).get("sha")]
+
+    def approving(self, job_id: str) -> Optional[dict]:
+        """The commit job for [job_id] that is still queued or running."""
+        with self._lock:
+            self._ensure()
+            return next((j for j in self._jobs if j.get("parent_id") == job_id
+                         and j.get("kind") == COMMIT_KIND
+                         and j.get("state") in (QUEUED, RUNNING)), None)
+
+    def active_in(self, project: str) -> Optional[dict]:
+        """The job of [project] that is queued or running, oldest first."""
+        with self._lock:
+            self._ensure()
+            return next((j for j in self._jobs if j.get("project") == project
+                         and j.get("state") in (QUEUED, RUNNING)), None)
+
+    def mark_approved(self, job_ids: Sequence[str], approval: dict) -> None:
+        """Put on each of [job_ids] the commit job that committed its work."""
+        with self._lock:
+            wanted = set(job_ids)
+            for job in self._jobs:
+                if job.get("id") in wanted:
+                    job["approved"] = approval
+            self._save()
+
     def touch(self, job_id: str, progress: dict) -> None:
         """Progress for a running job — persisted at most every few seconds."""
         with self._lock:
@@ -277,7 +355,8 @@ class JobStore:
             else _between(job.get("started"), job.get("finished")),
             "finished_age_sec": _since(job.get("finished")) if state in FINISHED else 0,
             "children": [{"id": c["id"], "title": c["title"], "state": c["state"],
-                          "created": c.get("created")}
+                          "kind": c.get("kind") or "job", "created": c.get("created"),
+                          "approved": c.get("approved")}
                          for c in self._jobs if c.get("parent_id") == job.get("id")],
         }
         if brief:

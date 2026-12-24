@@ -48,10 +48,15 @@ PIPE_GRACE_SEC = 5           # after the CLI exits, how long to wait for its pip
 # `rm file` stays allowed; `*.env` covers `cat .env`, `grep KEY .env`,
 # `source .env` — anything that ends in the file — at the price of refusing
 # `cp .env.example .env`. Every line was checked against the real binary
-# under --auto (2026-12-22), subagents included.
+# under --auto (2026-12-22), subagents included; and a rule holds for a
+# call made inside the `execute` runtime too (2026-12-23): `tools.shell`
+# with `rm -r …` or `git push --force …` is refused there as well. They are
+# still patterns, not a sandbox — an allowed interpreter can do anything —
+# which is why every job is snapshotted before it starts (dev_snapshot.py).
 DENY_RULES = [
     {"action": "question", "resource": "*", "effect": "deny"},
     {"action": "shell", "resource": "git push *", "effect": "deny"},
+    {"action": "shell", "resource": "git commit*", "effect": "deny"},
     {"action": "shell", "resource": "git stash*", "effect": "deny"},
     {"action": "shell", "resource": "git clean*", "effect": "deny"},
     {"action": "shell", "resource": "git reset *--hard*", "effect": "deny"},
@@ -68,8 +73,77 @@ DENY_RULES = [
     {"action": "read", "resource": "*.env.example", "effect": "allow"},
 ]
 
+# What the run that commits an approved job may do. This one is an
+# allow-list in the strict sense: the agent is trusted with the two commands
+# every other job is denied, so everything else is taken away. The bridge has
+# already staged the approved work (dev_approve.stage) and the agent cannot
+# stage a thing: `git add` matches nothing but the first rule. `-a`, `--all`
+# and `--amend` would bring in, or rewrite, what is not the approved work; a
+# forced push is the one push that cannot be undone; `--allow-empty` could
+# invent a commit when there is none to make.
+#
+# Measured against the real binary (2026-12-23), in a scratch repo:
+#   - a later rule wins over an earlier one;
+#   - a rule applies to calls made *inside* `execute` too, so
+#     `tools.shell('git add …')` is refused there as well;
+#   - a tool that matches NO rule is not refused, with or without --auto:
+#     `execute` ran, and an MCP tool called directly reached its server.
+#     That is why the first rule denies everything, every action — under it
+#     the run has exactly four tools: read, grep, glob and shell;
+#   - a `$` inside a commit message is expanded by the shell the command
+#     runs through (a backtick gets the command refused outright), so a
+#     commit command holding a `$` is refused and the prompt tells the
+#     agent to write plain text.
+#
+# The order matters: each `git commit` / `git push` allow is followed by the
+# forms of it that stay refused.
+COMMIT_RULES = [
+    {"action": "*", "resource": "*", "effect": "deny"},
+    {"action": "read", "resource": "*", "effect": "allow"},
+    {"action": "read", "resource": "*.env", "effect": "deny"},
+    {"action": "read", "resource": "*.env.*", "effect": "deny"},
+    {"action": "read", "resource": "*.env.example", "effect": "allow"},
+    {"action": "grep", "resource": "*", "effect": "allow"},
+    {"action": "glob", "resource": "*", "effect": "allow"},
+    {"action": "list", "resource": "*", "effect": "allow"},
+    {"action": "shell", "resource": "git status*", "effect": "allow"},
+    {"action": "shell", "resource": "git diff*", "effect": "allow"},
+    {"action": "shell", "resource": "git log*", "effect": "allow"},
+    {"action": "shell", "resource": "git show*", "effect": "allow"},
+    {"action": "shell", "resource": "git commit*", "effect": "allow"},
+    # `-a` and `--amend` would bring in, or rewrite, what is not the approved work
+    {"action": "shell", "resource": "git commit *--amend*", "effect": "deny"},
+    {"action": "shell", "resource": "git commit -a*", "effect": "deny"},
+    {"action": "shell", "resource": "git commit * -a*", "effect": "deny"},
+    # `--all` exactly: a looser "*--all*" also matches --allow-empty (measured 2026-12-23)
+    {"action": "shell", "resource": "git commit --all", "effect": "deny"},
+    {"action": "shell", "resource": "git commit --all *", "effect": "deny"},
+    {"action": "shell", "resource": "git commit * --all", "effect": "deny"},
+    {"action": "shell", "resource": "git commit *--all *", "effect": "deny"},
+    {"action": "shell", "resource": "git commit *--allow-empty*", "effect": "deny"},
+    # the shell would expand a `$` inside the message
+    {"action": "shell", "resource": "git commit *$*", "effect": "deny"},
+    {"action": "shell", "resource": "git push*", "effect": "allow"},
+    # a forced push is the one push that cannot be undone — in either syntax
+    {"action": "shell", "resource": "git push --force*", "effect": "deny"},
+    {"action": "shell", "resource": "git push * --force*", "effect": "deny"},
+    {"action": "shell", "resource": "git push -f*", "effect": "deny"},
+    {"action": "shell", "resource": "git push * -f*", "effect": "deny"},
+    {"action": "shell", "resource": "git push * +*", "effect": "deny"},
+    # and one that sends anything but this branch, or rewrites other refs on the remote
+    {"action": "shell", "resource": "git push *:*", "effect": "deny"},
+    {"action": "shell", "resource": "git push --all*", "effect": "deny"},
+    {"action": "shell", "resource": "git push * --all*", "effect": "deny"},
+    {"action": "shell", "resource": "git push *--mirror*", "effect": "deny"},
+    {"action": "shell", "resource": "git push *--prune*", "effect": "deny"},
+    {"action": "shell", "resource": "git push *--tags*", "effect": "deny"},
+    {"action": "shell", "resource": "git push *--follow-tags*", "effect": "deny"},
+    {"action": "shell", "resource": "git push *--delete*", "effect": "deny"},
+    {"action": "shell", "resource": "git push -d *", "effect": "deny"},
+    {"action": "shell", "resource": "git push * -d *", "effect": "deny"},
+]
 
-def run_config(agent: str = AGENT) -> str:
+def run_config(agent: str = AGENT, rules: Optional[list] = None) -> str:
     """The run's permission rules as ``OPENCODE_CONFIG_CONTENT``.
 
     At the top level, so they bind every agent in the run — subagents
@@ -78,8 +152,8 @@ def run_config(agent: str = AGENT) -> str:
     "allow" rules are appended after the global ones and would otherwise win
     (``build`` allows questions).
     """
-    return json.dumps({"permissions": DENY_RULES,
-                       "agents": {agent: {"permissions": DENY_RULES}}})
+    rules = DENY_RULES if rules is None else rules
+    return json.dumps({"permissions": rules, "agents": {agent: {"permissions": rules}}})
 
 
 def _describe_tool(part: dict) -> str:
@@ -156,17 +230,20 @@ class RunTrace:
         return {"tools": self.tools, "last": self.last}
 
 
-def _child_env(agent: str) -> dict:
+def _child_env(agent: str, rules: Optional[list] = None) -> dict:
     """The bridge's environment, minus anything tying it to another session,
     plus the run's permission rules.
 
     ``OPENCODE*`` variables are stripped first: a bridge started from inside
     an OpenCode session must not make the child think it is part of that one,
     and an inherited ``OPENCODE_CONFIG_CONTENT`` must not leak into the job.
+    Git is told never to prompt: a job that needs a password fails, where
+    one that asked would wait for an answer nobody will type.
     """
     env = {k: v for k, v in os.environ.items() if not k.startswith("OPENCODE")}
     env["HOME"] = str(Path.home())
-    env["OPENCODE_CONFIG_CONTENT"] = run_config(agent)
+    env["OPENCODE_CONFIG_CONTENT"] = run_config(agent, rules)
+    env["GIT_TERMINAL_PROMPT"] = "0"
     path = [p for p in env.get("PATH", "").split(os.pathsep) if p]
     for d in ("/usr/local/bin", "/usr/bin", "/bin"):
         if d not in path:
@@ -239,7 +316,8 @@ def run_opencode(project, agent: str, title: str, prompt: str, timeout: float,
                   on_event: Optional[Callable[[dict], None]] = None,
                   on_session: Optional[Callable[[str], None]] = None,
                   set_child: Optional[Callable[[Optional[subprocess.Popen]], None]] = None,
-                  binary: Path = OPENCODE_BIN) -> dict:
+                  binary: Path = OPENCODE_BIN, rules: Optional[list] = None,
+                  auto: bool = True) -> dict:
     """`opencode run` in [project.directory]; blocks until the agent stops.
 
     Returns ``{"session", "reply", "error"}``: ``error`` is None only for a
@@ -249,16 +327,21 @@ def run_opencode(project, agent: str, title: str, prompt: str, timeout: float,
     subprocess while it lives, so a bridge shutdown can stop it; [on_event]
     sees each progress change and [on_session] the session id as soon as it
     is known — before the run ends, so a follow-up can target it.
+
+    [rules] replaces the permission rules (the allow-list of a commit run);
+    [auto] is whether anything they do not deny is approved — off for that
+    run, so whatever its rules do not name is refused.
     """
-    cmd = [str(binary), "run", "--standalone", "--agent", agent, "--model", model,
-           "--auto", "--format", "json"]
+    cmd = [str(binary), "run", "--standalone", "--agent", agent, "--model", model]
+    cmd += ["--auto"] if auto else []
+    cmd += ["--format", "json"]
     cmd += ["--session", session] if session else ["--title", title]
     cmd.append(prompt)
     try:
         proc = subprocess.Popen(
             cmd, cwd=str(project.directory), stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            env=_child_env(agent))
+            env=_child_env(agent, rules))
     except OSError as exc:
         return {"session": session, "reply": None, "error": f"could not start {binary}: {exc}"}
 

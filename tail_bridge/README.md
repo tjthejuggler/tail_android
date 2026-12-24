@@ -349,7 +349,9 @@ Env knobs: `STOCKFISH_PATH`, `CHESS_ANALYSIS_DB`, `CHESS_ANALYSIS_THREADS`
 ## Dev Popup → OpenCode Jobs (`dev_jobs.py`)
 
 *Updated 2026-12-22T12:35Z — projects, follow-ups, the Build agent, deny
-rules, snapshots. See the phone-side entry at the top of the repo README.*
+rules, snapshots; 2026-12-23 — delete with revert, jobs in a project without
+git, and approving a job (commit + push through OpenCode). See the
+phone-side entries at the top of the repo README.*
 
 The phone's dev popup (bugs / features typed on the phone, each with the
 screen it was typed on) used to write `debug_tail.json` into a Syncthing
@@ -363,6 +365,9 @@ other apps:
     phone ──POST /api/v1/dev/opencode────────▶ JobStore ──▶ snapshot ──▶ opencode run --standalone --agent build --model zai-coding-plan/glm-5.4-low --auto --format json
     phone ◀──GET  /api/v1/dev/jobs/{id}─────── queued | running | done | failed | cancelled
     phone ──POST /api/v1/dev/jobs/{id}/followup ▶ a note on a queued job, or a new job continuing the session
+    phone ──GET  /api/v1/dev/jobs/{id}/approve─── what approving would do: the files, the branch — or why it cannot
+    phone ──POST /api/v1/dev/jobs/{id}/approve──▶ a commit job under it: staged by the bridge, `git commit` + `git push` by the agent
+    phone ──GET  /api/v1/dev/jobs/{id}/delete──── what deleting would do;  DELETE removes the job (and reverts it, asked to)
 
 - **One job = one OpenCode session**, run in the project checkout, one at a
   time (two agents in one checkout — or two Gradle installs onto one phone —
@@ -392,8 +397,30 @@ other apps:
 - **A snapshot before every job** (`dev_snapshot.py`): the whole working
   tree, uncommitted work included, is committed with a throwaway index
   (`GIT_INDEX_FILE`) to `refs/tail-bridge/dev-jobs/<job id>` — neither files
-  nor index are touched. Newest `DEV_SNAPSHOT_KEEP` (30) are kept. A job
-  that cannot be snapshotted does not run.
+  nor index are touched. Newest `DEV_SNAPSHOT_KEEP` (30) are kept. A
+  project without `.git` is no refusal: the job runs without a snapshot
+  (`snapshot: null`), is told so in its prompt, and cannot be approved
+  from the phone.
+- **Approve → commit + push, through OpenCode** (`dev_approve.py`, and
+  `COMMIT_RULES` in `dev_job_runner.py`). Approving a finished job on the
+  phone files a job of kind `commit` under it (`parent_id`). It speaks for
+  every not-yet-approved job of the project that has a snapshot: the
+  bridge stages exactly the paths that differ from the oldest of their
+  snapshots *and* from `HEAD`, and the agent — `build`, **without
+  `--auto`** — writes the message and runs `git commit` and `git push`.
+  That run's rules are a strict allow-list: reading, `git commit`, `git
+  push`; everything else is refused (`--amend`, `-a`, `--all`,
+  `--allow-empty`, a forced push, a `$` in the message, `git add`, and
+  every deny rule of a normal job). Normal jobs are denied `git commit`
+  outright. A job is marked approved only once git says the commit is on
+  the remote; otherwise it stays unapproved with git's reason, and
+  approving again only pushes. Timeout `DEV_COMMIT_TIMEOUT_SEC` (10 min).
+  A commit job's record carries `commit` (sha, subject, new_commits,
+  branch, upstream, pushed) and `approves`; the jobs it covered carry
+  `approved = {job, at, sha}`.
+- **Delete, with a revert**: `GET dev/jobs/{id}/delete` says what it would
+  do; `DELETE dev/jobs/{id}` (`?revert=true`) removes the record and
+  everything filed on it (details in the repo README).
 - **Exactly once.** Every submit and follow-up carries the phone's
   `request_id`; a retry is answered with the job already filed, and a note
   the job already holds is not added twice.
@@ -414,8 +441,9 @@ other apps:
 - Code: `dev_job_prompt.py` (project registry + prompt), `dev_projects.py`
   (registry, discovery, links), `dev_job_runner.py` (spawns `opencode run`,
   folds its NDJSON events), `dev_snapshot.py`, `dev_store.py` + `dev_jobs.py`
-  (store, worker, validation), `dev_job_notify.py`; nine thin routes in
-  `bridge_server.py`. Tests:
+  (store, worker, validation), `dev_job_notify.py`, `dev_approve.py` (the
+  git side of an approval); thirteen thin routes in `bridge_server.py`.
+  Tests:
   `venv/bin/python3 -m unittest discover -p "test_dev*.py"`.
 
 ## Adding a New Source (Future Feature)

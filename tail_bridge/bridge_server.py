@@ -1173,6 +1173,96 @@ async def dev_job_cancel(job_id: str, api_key: str = Security(verify_key)):
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+@app.get("/api/v1/dev/jobs/{job_id}/delete", tags=["dev"])
+def dev_job_delete_preview(job_id: str, api_key: str = Security(verify_key)):
+    """What deleting a finished job's record would do, for the phone to show
+    before it asks: `can_delete` with a `reason` when it cannot (it is still
+    running); `can_revert` with a `revert_reason` when its changes cannot be
+    put back (no snapshot, committed, later jobs lie on top of it); and the
+    `files` that would go back to the pre-job snapshot — the first 40, with
+    `more` counting the rest — which is the job's work and anything changed
+    since. 404 for an unknown job."""
+    view = dev_jobs.JOBS.delete_preview(job_id)
+    if view is None:
+        raise HTTPException(status_code=404, detail="unknown job")
+    return view
+
+
+@app.delete("/api/v1/dev/jobs/{job_id}", tags=["dev"])
+def dev_job_delete(job_id: str, revert: bool = False, api_key: str = Security(verify_key)):
+    """Delete a finished job's record, and those of the follow-ups and
+    approvals filed on it. With `?revert=true` the working tree is first put
+    back to the job's pre-job snapshot — every file that differs from it,
+    the job's work and anything changed since — and nothing is deleted when
+    that fails. 400 when it cannot be done, with the preview's reason; 404
+    for an unknown job."""
+    try:
+        answer = dev_jobs.JOBS.delete(job_id, revert)
+    except dev_jobs.Rejected as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    dashboard.note("phone", "dev_job",
+                   f"Deleted OpenCode job {job_id}" + (" and reverted its changes" if revert else ""),
+                   {"job": job_id, "reverted": answer["reverted"]})
+    return answer
+
+
+@app.get("/api/v1/dev/jobs/{job_id}/approve", tags=["dev"])
+def dev_job_approve_preview(job_id: str, api_key: str = Security(verify_key)):
+    """What approving a finished job would commit and push, for the phone to
+    show before it asks.
+
+    `files` are the changes since the snapshot taken before the job started
+    — the first 300, with `more` counting the rest — and `jobs` the finished
+    jobs the approval covers (every unapproved one of that project). With
+    them the branch, its upstream, how many commits are not on the remote
+    yet (`unpushed`), and `pushed only` being all that is left when nothing
+    is pending. `can_approve` is false with a `reason` when it cannot be
+    done: the checkout is not a git repository, changes of the user's own
+    are staged, the remote has moved ahead, another job is still running.
+    `warnings` are things to know that do not stop it. 404 for an unknown
+    job. Asks the remote, so it can take a few seconds.
+    """
+    view = dev_jobs.JOBS.approve_preview(job_id)
+    if view is None:
+        raise HTTPException(status_code=404, detail="unknown job")
+    return view
+
+
+@app.post("/api/v1/dev/jobs/{job_id}/approve", status_code=202, tags=["dev"])
+def dev_job_approve(job_id: str, payload: Dict[str, Any], api_key: str = Security(verify_key)):
+    """Approve a finished job: its work is committed and pushed, by OpenCode.
+
+    Queues a job of a new kind, `commit`, whose parent is the job approved.
+    The bridge stages exactly the changes since that job's pre-job snapshot
+    — never anything else the user has not committed — and an OpenCode run
+    that can do nothing but read and run `git commit` and `git push` writes
+    the message, commits, and pushes to the branch's upstream. The covered
+    jobs then carry `approved` (the commit job's id and the sha); the commit
+    job's own page shows what git reported afterwards (`commit`).
+
+    Body: {"request_id": "<the phone item's id>", "note": "optional,
+    goes to the agent writing the message", "app_version": …,
+    "app_package": …}. A retried request_id is answered with the job it
+    already made, and a second approval while that job waits is answered
+    with it too, so one approval is one commit job. 400 when it cannot be
+    done, with the preview's reason; 404 for an unknown job.
+    """
+    if dev_jobs.JOBS.status(job_id) is None:
+        raise HTTPException(status_code=404, detail="unknown job")
+    try:
+        job = dev_jobs.JOBS.approve(
+            job_id, payload.get("note") if payload.get("note") is not None else payload.get("text"),
+            {"app_version": payload.get("app_version") or payload.get("appVersion"),
+             "app_package": payload.get("app_package") or payload.get("appPackage"),
+             "request_id": payload.get("request_id") or payload.get("requestId")})
+    except dev_jobs.Rejected as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    dashboard.note("phone", "dev_job",
+                   f"Approved OpenCode job {job_id}: {job['title'][:60]}",
+                   {"job": job["id"], "parent": job_id})
+    return job
+
+
 @app.get("/api/v1/dev/projects", tags=["dev"])
 async def dev_projects_view(api_key: str = Security(verify_key)):
     """The projects this bridge runs jobs for — each with the Android apps

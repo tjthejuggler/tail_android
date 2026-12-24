@@ -731,7 +731,8 @@ sudo apt install stockfish   # /usr/games/stockfish
 ## 13. Dev Popup → OpenCode Jobs (phone → bridge → `opencode run`)
 
 **Added 2026-12-22; updated 2026-12-22T12:35Z** (projects, follow-ups, the
-Build agent, deny rules, snapshots). The phone's dev popup no longer writes
+Build agent, deny rules, snapshots) **and 2026-12-23** (delete with revert,
+approving a job from the phone). The phone's dev popup no longer writes
 `debug_tail.json` for a Syncthing → Roo Code watcher; it files its notes as
 one unattended OpenCode job on this PC — for Tail and for any of the
 developer's other Android apps (the side key, held in one of them, opens
@@ -747,8 +748,10 @@ the popup for that app).
 - Endpoints (auth as usual): `POST /api/v1/dev/opencode`,
   `GET /api/v1/dev/jobs`, `GET /api/v1/dev/jobs/{id}`,
   `GET /api/v1/dev/jobs/latest`, `POST /api/v1/dev/jobs/{id}/followup`,
-  `POST /api/v1/dev/jobs/{id}/cancel`, `GET /api/v1/dev/projects`,
-  `POST` / `DELETE /api/v1/dev/projects/link`.
+  `POST /api/v1/dev/jobs/{id}/cancel`,
+  `GET` / `POST /api/v1/dev/jobs/{id}/approve`,
+  `GET /api/v1/dev/jobs/{id}/delete`, `DELETE /api/v1/dev/jobs/{id}`,
+  `GET /api/v1/dev/projects`, `POST` / `DELETE /api/v1/dev/projects/link`.
 - The worker starts from the bridge's lifespan, only when
   `~/.opencode/bin/opencode` is executable, and runs
   `opencode run --standalone --agent build --model zai-coding-plan/glm-5.4-low
@@ -768,13 +771,30 @@ the popup for that app).
 - **Snapshot before each job:** the working tree, uncommitted work
   included, is committed with a throwaway index to
   `refs/tail-bridge/dev-jobs/<job id>` — neither files nor index touched;
-  newest 30 kept (`DEV_SNAPSHOT_KEEP`). A job that cannot be snapshotted
-  does not run. Recover from a snapshot *by hand*, in the TUI
+  newest 30 kept (`DEV_SNAPSHOT_KEEP`). A project without `.git` is no
+  refusal: the job runs without a snapshot and cannot be approved from the
+  phone. Recover from a snapshot *by hand*, in the TUI
   (`git show <ref>:<path>`, `git checkout <ref> -- <path>`) — the agent
   itself may not run those.
 - **Follow-ups:** to a queued job, merged as a note before it starts; to a
   running or finished job, a new job with `parent_id` that continues the
   session (`--session`). Nothing steers a run mid-flight.
+- **Approve → commit + push:** `GET dev/jobs/{id}/approve` says what
+  approving would do (a `git fetch` capped at 12 s, then a throwaway
+  index: nothing is staged); `POST` files a job of kind `commit` under
+  the approved one. The bridge stages exactly the changes of the
+  not-yet-approved jobs that still have a snapshot; the agent — `build`,
+  with **no `--auto`** and `COMMIT_RULES`, a strict allow-list of reading,
+  `git commit` and `git push` — writes the message, commits and pushes to
+  the branch's upstream (or `git push -u <remote> <branch>`; with no
+  remote, it only commits). A job is marked approved only once git
+  confirms the commit is on the remote; otherwise it stays unapproved with
+  git's reason, and approving again only pushes. Normal jobs are denied
+  `git commit`. Timeout 10 min (`DEV_COMMIT_TIMEOUT_SEC`).
+- **Delete:** `GET dev/jobs/{id}/delete` says what a delete would do;
+  `DELETE dev/jobs/{id}` removes the record with everything filed on it
+  and, with `?revert=true`, writes the job's changes back from its
+  snapshot.
 - State: `~/.config/tail_bridge/dev_jobs.json`. Timeout 45 min
   (`DEV_JOB_TIMEOUT_SEC`). A job running when the bridge stops is reported
   `failed: interrupted` and its session is terminated.

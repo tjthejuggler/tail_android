@@ -359,8 +359,9 @@ class DevJobsTest(DevJobsBase):
         self.assertEqual(self.jobs.store.active_counts(), {"tail": {"running": 0, "queued": 2}})
         (Path(self.tmp.name) / "tail" / ".git").rmdir()
         tail, = self.jobs.projects_view()["projects"]
-        self.assertFalse(tail["available"])          # no git: the snapshot cannot be taken
-        self.assertIn("git", tail["reason"])
+        self.assertTrue(tail["available"])           # no git: jobs still run, without a snapshot
+        self.assertFalse(tail["git"])
+        self.assertIsNone(tail["reason"])
         self.assertEqual(first["state"], QUEUED)
         self.assertEqual(second["state"], QUEUED)
 
