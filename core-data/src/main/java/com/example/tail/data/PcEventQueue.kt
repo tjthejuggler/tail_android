@@ -5,6 +5,7 @@ import android.net.Uri
 import android.util.Log
 import com.example.tail.data.HabitIncrementBus
 import com.example.tail.data.bridge.PcEventDedupStore
+import com.example.tail.data.bridge.pushPcTodaySnapshot
 import com.example.tail.data.bridge.bridgeCandidates
 import com.example.tail.data.bridge.bridgeConnectionFrom
 import com.example.tail.data.bridge.garminProxyCandidatesLaptopFirst
@@ -32,6 +33,9 @@ import java.time.LocalDate
  *  - widget → POST /api/v1/pc_widget/event   timer session / tap events
  *  - phone → GET  /api/v1/pc_widget/events   everything not yet acked
  *  - phone → POST /api/v1/pc_widget/acks     applied ids (bridge prunes)
+ *  - phone → POST /api/v1/pc_widget/today     today's raw slot values of the
+ *                                             widget habits (square colours;
+ *                                             see bridge/PcTodaySnapshot.kt)
  *
  * The bridge is the single writer of its state files, so there are no sync
  * conflicts and no shared folders. Delivery is at-least-once + acks =
@@ -228,7 +232,15 @@ class PcEventQueueProcessor(private val context: Context) {
                 ?: continue
             val events = PcEventQueueCodec.parseEvents(eventsJson.toString())
             if (events.isEmpty()) return@withLock PcEventQueueResult()
-            return@withLock applyAndAck(client, bridge.first, bridge.second, events, settings)
+            val result = applyAndAck(client, bridge.first, bridge.second, events, settings)
+            // The PC squares are coloured from the phone (pushed over the
+            // bridge): today's values changed, so refresh them now — no
+            // matter whether the bubble service or the foreground app ran
+            // this pass.
+            if (result.applied + result.skipped > 0) {
+                pushPcTodaySnapshot(context, settings)
+            }
+            return@withLock result
         }
         PcEventQueueResult()
     }

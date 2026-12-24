@@ -786,6 +786,11 @@ internal suspend fun HabitViewModel.pushPcWidgetConfig() {
             habitObj.put("divider", s.habitDividers[habitName] ?: 1)
             habitObj.put("inverted_binary", habitName in s.invertedBinaryHabits)
             habitObj.put("no_points", habitName in s.noPointsHabits)
+            // remaining effective-points inputs: the PC scores from the
+            // bridge alone (no Syncthing habitsdb / backups)
+            habitObj.put("minutes_fallback", s.minutesPrimaryFallbacks[habitName] ?: "sessions")
+            habitObj.put("secondary_fallback", habitName in s.secondaryValueFallbackHabits)
+            habitObj.put("disabled", habitName in s.disabledHabits)
             habitsArray.put(habitObj)
         }
         root.put("habits", habitsArray)

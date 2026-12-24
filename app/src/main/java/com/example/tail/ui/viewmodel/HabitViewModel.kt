@@ -95,6 +95,7 @@ import com.example.tail.data.backup.BackupManager
 import com.example.tail.data.backup.BackupResult
 import com.example.tail.data.backup.HabitRestorePreview
 import com.example.tail.data.bridge.bridgeCandidates
+import com.example.tail.data.bridge.pushPcTodaySnapshot
 import com.example.tail.data.bridge.bridgeConnectionFrom
 import com.example.tail.data.conditionalCappedFeedAmount
 import com.example.tail.data.conditionalLinkStorageKey
@@ -1297,6 +1298,9 @@ class HabitViewModel(
                         withContext(Dispatchers.IO) {
                             PcEventQueueProcessor(context).processOnce()
                         }
+                        // today's values for the PC widget squares — phone-side
+                        // taps made while the app was closed reach the PC here
+                        pushPcTodaySnapshot(context, s)
                     }
                     // Start chess.com polling if enabled
                     if (s.chessComEnabled && s.chessComUsername.isNotEmpty()) {

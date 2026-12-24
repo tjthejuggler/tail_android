@@ -2,6 +2,12 @@
 
 **Last updated:** 2026-12-24T04:37Z
 
+## 2026-12-24 — PC widget squares are coloured from the Tail Bridge, not Syncthing
+- **What changed.** The PC bubble painted its squares from the Syncthing-synced `habitsdb.txt`. Syncthing on the phone stopped after a reboot on 2026-12-22 and the squares stayed red for two days while PC sessions were still applied and acked. The phone now pushes today's raw values itself: new [`PcTodaySnapshot.kt`](core-data/src/main/java/com/example/tail/data/bridge/PcTodaySnapshot.kt) POSTs `pc_widget/today` with the widget habits' own slots plus their `minutes:` / `secondary_value*` slots.
+- **When it pushes.** `FloatingBubbleService` pushes right after `processOnce` applied or skipped anything, and every 5 minutes otherwise (phone-side taps, corrections, the day rolling over). Every bridge candidate gets it: the phone drains remote-first, the widget reads the laptop bridge, and nothing replicates server → laptop.
+- **Config push.** Both config pushes (the ViewModel and `PcEventQueueProcessor.pushWidgetConfig`) now also send `minutes_fallback`, `secondary_fallback` and `disabled`, the last inputs the PC used to read out of Syncthing backups.
+- **Bridge.** `POST`/`GET /api/v1/pc_widget/today` stores and serves the last snapshot (`pc_widget_today.json`); the config endpoint passes the three new fields through.
+
 ## 2026-12-24T01:07Z — Dev popup: an unattended job can no longer uninstall an app, clear its data, or restart the phone
 - **What changed.** A job's deny rules ([`DENY_RULES`](tail_bridge/dev_job_runner.py)) now cover the phone. Refused: `adb uninstall` in every form it can be written in — a `-s` serial, a path to adb, an `ANDROID_SERIAL=` prefix, `adb shell pm uninstall`, `cmd package uninstall`, and Gradle's own uninstall tasks (`./gradlew uninstallDebug`), which run the same command; `pm clear`; a recursive `rm` on the far side of `adb shell` (the `rm -r` rule did not reach it); and a reboot, shutdown, wipe or factory reset, because a phone that restarts runs nothing until somebody unlocks it. The job's prompt says so in one line.
 - **Why.** Uninstalling an app or clearing its data deletes everything it has stored, and it is exactly the fix an agent reaches for when `installDebug` fails on a signature or a version code. Uncommitted work on the laptop was already protected; the phone's data was not.

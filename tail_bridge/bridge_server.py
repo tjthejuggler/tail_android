@@ -632,6 +632,10 @@ def suggest_movie(
 PC_WIDGET_STATE_DIR = Path.home() / ".config" / "tail_bridge"
 PC_WIDGET_CONFIG_PATH = PC_WIDGET_STATE_DIR / "pc_widget_config.json"
 PC_WIDGET_EVENTS_PATH = PC_WIDGET_STATE_DIR / "pc_habit_events.json"
+# Today's raw slot values for the widget's habits, pushed by the phone
+# after it applies events (and periodically) — the bridge-only replacement
+# for reading the Syncthing-synced habitsdb for the squares' colours.
+PC_WIDGET_TODAY_PATH = PC_WIDGET_STATE_DIR / "pc_widget_today.json"
 PC_WIDGET_MAX_EVENTS = 500  # safety valve if the phone never acks
 
 # Set whenever an event is queued, so long-polling phones (the bubble
@@ -740,6 +744,18 @@ def pc_widget_set_config(payload: Dict[str, Any], api_key: str = Security(verify
                 "inverted_binary": inv if isinstance(inv, bool) else None,
                 "no_points": nop if isinstance(nop, bool) else None,
             })
+    # Remaining effective-points inputs the PC used to dig out of Syncthing
+    # backups; None/absent → older app, the widget keeps its fallbacks.
+    def _opt_str(h, key, allowed):
+        v = h.get(key)
+        return v if isinstance(v, str) and v in allowed else None
+    for h, src in zip(clean, habits):
+        h["minutes_fallback"] = _opt_str(src, "minutes_fallback",
+                                        ("sessions", "value2", "none"))
+        sf = src.get("secondary_fallback")
+        h["secondary_fallback"] = sf if isinstance(sf, bool) else None
+        dis = src.get("disabled")
+        h["disabled"] = dis if isinstance(dis, bool) else None
     all_raw = payload.get("all_habits")
     all_habits = ([n.strip() for n in all_raw
                    if isinstance(n, str) and n.strip()]
@@ -1304,6 +1320,39 @@ async def dev_projects_unlink(package: str, api_key: str = Security(verify_key))
         raise HTTPException(status_code=400, detail=str(exc))
     dashboard.note("phone", "dev_project", f"Unlinked an Android app: {package}")
     return dev_jobs.JOBS.projects_view()
+
+
+@app.get("/api/v1/pc_widget/today", tags=["pc_widget"])
+def pc_widget_get_today(api_key: str = Security(verify_key)):
+    """Today's raw slot values the phone last pushed (empty until it does)."""
+    return _pc_widget_read(PC_WIDGET_TODAY_PATH) or {
+        "version": 1, "date": None, "updated_at": None, "values": {}}
+
+
+@app.post("/api/v1/pc_widget/today", tags=["pc_widget"])
+def pc_widget_set_today(payload: Dict[str, Any], api_key: str = Security(verify_key)):
+    """Phone pushes today's raw values for the widget's habits (and their
+    minutes:/secondary_value* slots), so the PC widget colours its squares
+    from the bridge instead of the Syncthing-synced habitsdb."""
+    date = payload.get("date")
+    if not isinstance(date, str) or len(date) != 10:
+        raise HTTPException(status_code=400, detail="body needs a 'date' (YYYY-MM-DD)")
+    raw = payload.get("values")
+    if not isinstance(raw, dict):
+        raise HTTPException(status_code=400, detail="body must contain a 'values' object")
+    values = {}
+    for slot, v in raw.items():
+        if (isinstance(slot, str) and slot and not isinstance(v, bool)
+                and isinstance(v, (int, float))):
+            values[slot] = v
+    body = {
+        "version": 1,
+        "date": date,
+        "updated_at": datetime.now().isoformat(timespec="seconds"),
+        "values": values,
+    }
+    _pc_widget_write(PC_WIDGET_TODAY_PATH, body)
+    return {"ok": True, "count": len(values)}
 
 
 @app.post("/api/v1/pc_widget/event", tags=["pc_widget"])

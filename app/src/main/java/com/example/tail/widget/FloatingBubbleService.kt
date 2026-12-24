@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.util.Log
@@ -43,7 +44,9 @@ import com.example.tail.data.SettingsRepository
 import com.example.tail.data.appIconMonochromeOf
 import com.example.tail.data.appPackageNameOf
 import com.example.tail.data.bridge.bridgeCandidates
+import com.example.tail.data.bridge.PC_TODAY_SNAPSHOT_PERIODIC_MS
 import com.example.tail.data.bridge.holdPcEventLongPoll
+import com.example.tail.data.bridge.pushPcTodaySnapshot
 import com.example.tail.data.dateString
 import com.example.tail.data.loadAppIconBitmap
 import com.example.tail.data.renderTextIconBitmap
@@ -435,6 +438,8 @@ class FloatingBubbleService : Service() {
     /** Per-bridge set for [holdPcEventLongPoll]: URLs without the long-poll. */
     private val pcEventLongPollUnsupported = mutableSetOf<String>()
     private val pcEventPollRunnable = Runnable { pollPcEventQueue() }
+    /** elapsedRealtime of the last successful pc_widget/today push (0 = never). */
+    @Volatile private var pcTodayPushedAtMs = 0L
 
     private fun pollPcEventQueue() {
         serviceScope.launch(Dispatchers.IO) {
@@ -447,6 +452,14 @@ class FloatingBubbleService : Service() {
                 val bridges = bridgeCandidates(settings)
                 if (bridges.isNotEmpty()) {
                     PcEventQueueProcessor(applicationContext).processOnce()
+                    // processOnce pushes today's values itself right after
+                    // it applies PC events; this is the slow cadence for
+                    // phone-side changes (taps, corrections, a new day).
+                    val nowMs = SystemClock.elapsedRealtime()
+                    if (nowMs - pcTodayPushedAtMs >= PC_TODAY_SNAPSHOT_PERIODIC_MS &&
+                        pushPcTodaySnapshot(applicationContext, settings)) {
+                        pcTodayPushedAtMs = nowMs
+                    }
                     // Holds the poll on the first bridge that answers; true =
                     // it answered 200 (event or timeout), so re-drain at once.
                     val answered = holdPcEventLongPoll(
