@@ -476,7 +476,14 @@ other apps:
   the run only commits and the bridge pushes — below.
 - **Delete, with a revert**: `GET dev/jobs/{id}/delete` says what it would
   do; `DELETE dev/jobs/{id}` (`?revert=true`) removes the record and
-  everything filed on it (details in the repo README).
+  everything filed on it (details in the repo README). What differs from
+  the snapshot is found by building the tree of *now* on the snapshot's
+  own, as the snapshot itself is built on `HEAD`. Until 2026-12-24 it was
+  built from an empty index, and `git add --all` skips a file that is
+  tracked yet matches an ignore rule — `.lsp_mcp.port` in this repo, tracked
+  since March 2026 and gitignored since September — so that file was
+  missing from the tree, came out as changed (`D`) in every preview, and
+  was rewritten by every revert, though nothing had touched it.
 - **Exactly once.** Every submit and follow-up carries the phone's
   `request_id`; a retry is answered with the job already filed, and a note
   the job already holds is not added twice.

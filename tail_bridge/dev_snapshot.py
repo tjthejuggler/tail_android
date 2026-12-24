@@ -99,11 +99,20 @@ def changed(repo: Path, sha: str) -> List[Tuple[str, str]]:
     """What differs between the snapshot [sha] and the working tree now —
     the job's work, and anything else changed since, untracked files
     included: ``(status, path)`` with path relative to the repository root.
-    An `A` is a file that did not exist when the snapshot was taken."""
+    An `A` is a file that did not exist when the snapshot was taken.
+
+    The tree of "now" is built on the snapshot's own, as [take] builds on
+    HEAD. From an empty index, ``git add --all`` skips a file that is
+    tracked yet matches an ignore rule — to that index it is untracked and
+    ignored — so the file was missing from the tree and came out as
+    changed (`D`) on every look, though nothing had touched it. A file
+    that was never tracked and is ignored (build output) is left out
+    either way."""
     repo = Path(repo).resolve()
     tmp = tempfile.mkdtemp(prefix="tail-dev-snapshot-")
     try:
         env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tmp, "index"))
+        _git(repo, env, "read-tree", sha)
         _git(repo, env, "add", "--all", "--", ".")
         tree = _git(repo, env, "write-tree") or ""
         out = _git(repo, None, "diff-tree", "-r", "--name-status", "--no-renames", "-z",

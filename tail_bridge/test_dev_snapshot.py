@@ -10,6 +10,12 @@ Regression origins (2026-12-22), both by design from the start:
   - it must leave the user's index exactly as it was, staged changes
     included — a snapshot that reordered the staging area would be worse
     than none.
+
+Regression origin (2026-12-24), from a real job on the VPS: deleting that
+job with a revert listed and rewrote `.lsp_mcp.port`, which nothing had
+touched — the tail repo has tracked that file since March 2026 and
+gitignored it since September, and `changed()` built its tree of "now"
+from an empty index, which skips such a file as ignored.
 """
 
 import os
@@ -88,6 +94,35 @@ class SnapshotTest(unittest.TestCase):
         self.assertTrue(dev_snapshot.forget(self.repo, "job-1"))
         self.assertFalse(dev_snapshot.forget(self.repo, "job-1"))       # already gone
         self.assertEqual(list(dev_snapshot.existing(self.repo)), ["job-2"])
+
+    def test_a_tracked_file_that_matches_an_ignore_rule_is_compared_like_any_other(self):
+        """Tracked before its rule existed — the rule does not untrack it.
+        From an empty index `git add --all` skipped it as ignored, so it
+        came out as changed (`D`) on every look and every revert rewrote it;
+        and a real change to it was reported as a deletion."""
+        name = "tracked-ignored.txt"
+        (self.repo / name).write_text("37142\n")
+        git(self.repo, "add", name)
+        (self.repo / ".gitignore").write_text("build/\ntracked-ignored.txt\n")
+        git(self.repo, "add", ".gitignore")
+        git(self.repo, "commit", "-q", "-m", "the rule, which does not untrack")
+        self.assertEqual(git(self.repo, "ls-files", name), name)
+        snap = dev_snapshot.take(self.repo, "job-1")
+
+        self.assertEqual(dev_snapshot.changed(self.repo, snap["sha"]), [])   # nothing differs from a snapshot just taken
+
+        (self.repo / name).write_text("37199\n")                # what an LSP helper would do, were it to rewrite it
+        (self.repo / "build" / "out.bin").write_text("rebuilt\n")   # never tracked, ignored: left out, as before
+        self.assertEqual(dev_snapshot.changed(self.repo, snap["sha"]), [("M", name)])
+        self.assertEqual(dev_snapshot.revert(self.repo, snap["sha"]), [name])
+        self.assertEqual((self.repo / name).read_text(), "37142\n")
+        self.assertEqual((self.repo / "build" / "out.bin").read_text(), "rebuilt\n")
+
+        (self.repo / name).unlink()
+        self.assertEqual(dev_snapshot.changed(self.repo, snap["sha"]), [("D", name)])
+        self.assertEqual(dev_snapshot.revert(self.repo, snap["sha"]), [name])
+        self.assertEqual((self.repo / name).read_text(), "37142\n")
+        self.assertEqual(dev_snapshot.changed(self.repo, snap["sha"]), [])
 
     def test_a_repo_without_commits_and_a_missing_checkout_fail_cleanly(self):
         empty = Path(self.tmp.name) / "empty"
