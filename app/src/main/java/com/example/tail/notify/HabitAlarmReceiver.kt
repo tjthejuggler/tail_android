@@ -24,12 +24,20 @@ private const val TAG = "HabitAlarmReceiver"
  * (store record + system notification) and the next day's alarm is scheduled.
  * BOOT_COMPLETED re-registers all alarms from the saved schedule settings —
  * exact alarms do not survive a reboot on their own.
+ *
+ * Also carries the once-a-day missed-reminder check
+ * ([MissedReminderNotifier], ACTION_MISSED_FIRE): "haven't done X in N days",
+ * and the per-target not-done-by-this-time reminders
+ * ([DeadlineReminderNotifier], ACTION_DEADLINE_FIRE).
  */
 class HabitAlarmReceiver : BroadcastReceiver() {
 
     companion object {
         const val ACTION_FIRE = "com.example.tail.NOTIF_FIRE"
+        const val ACTION_MISSED_FIRE = "com.example.tail.NOTIF_MISSED_FIRE"
+        const val ACTION_DEADLINE_FIRE = "com.example.tail.NOTIF_DEADLINE_FIRE"
         const val EXTRA_HABIT = "habit"
+        const val EXTRA_PILL = "pill"
         const val EXTRA_TIME = "time"
 
         private fun firePendingIntent(context: Context, habit: String): PendingIntent {
@@ -84,6 +92,13 @@ class HabitAlarmReceiver : BroadcastReceiver() {
                     if (settings.habitScheduleTimes.isNotEmpty()) {
                         Log.i(TAG, "Rescheduled ${settings.habitScheduleTimes.size} habit ask alarm(s)")
                     }
+                    // The missed-reminder check needs its alarm only while
+                    // at least one reminder is configured.
+                    if (MissedReminderNotifier.isConfigured(settings)) {
+                        MissedReminderNotifier.schedule(appContext, settings.missedReminderTime)
+                    }
+                    // Every not-done-by-this-time reminder has its own alarm.
+                    DeadlineReminderNotifier.rescheduleAll(appContext, settings)
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to reschedule habit alarms: ${e.message}", e)
                 }
@@ -97,6 +112,42 @@ class HabitAlarmReceiver : BroadcastReceiver() {
         val appContext = context.applicationContext
         when (intent.action) {
             Intent.ACTION_BOOT_COMPLETED -> rescheduleAll(appContext)
+            ACTION_MISSED_FIRE -> {
+                val pendingResult = goAsync()
+                scope.launch {
+                    try {
+                        val settings = SettingsRepository(appContext).settingsFlow.first()
+                        MissedReminderNotifier.checkAndPost(appContext)
+                        if (MissedReminderNotifier.isConfigured(settings)) {
+                            MissedReminderNotifier.schedule(appContext, settings.missedReminderTime)
+                        }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Missed-reminder check failed: ${e.message}", e)
+                    } finally {
+                        pendingResult.finish()
+                    }
+                }
+            }
+            ACTION_DEADLINE_FIRE -> {
+                val habit = intent.getStringExtra(EXTRA_HABIT) ?: return
+                val pill = intent.getStringExtra(EXTRA_PILL)
+                val pendingResult = goAsync()
+                scope.launch {
+                    try {
+                        DeadlineReminderNotifier.fire(appContext, habit, pill)
+                        // Always schedule the next day's occurrence.
+                        val target = com.example.tail.data.DeadlineReminders.Target(habit, pill)
+                        val settings = SettingsRepository(appContext).settingsFlow.first()
+                        DeadlineReminderNotifier.targets(settings)[target]?.let {
+                            DeadlineReminderNotifier.schedule(appContext, target, it)
+                        }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Deadline reminder for '$habit' failed: ${e.message}", e)
+                    } finally {
+                        pendingResult.finish()
+                    }
+                }
+            }
             ACTION_FIRE -> {
                 val habit = intent.getStringExtra(EXTRA_HABIT) ?: return
                 val pendingResult = goAsync()

@@ -134,4 +134,28 @@ object WidgetPreferences {
             prefs.remove(max1TapKey(widgetId))
         }
     }
+
+    /**
+     * Renames a habit inside EVERY widget's recent-tap order and max-1
+     * "tapped today" list, so a rename never resets a widget's ordering.
+     */
+    suspend fun renameHabit(context: Context, oldName: String, newName: String) {
+        context.widgetDataStore.edit { prefs ->
+            prefs.asMap().forEach { (key, value) ->
+                val raw = (value as? String) ?: return@forEach
+                val pref = key as Preferences.Key<String>
+                val name = pref.name
+                when {
+                    name.startsWith("recent_") ->
+                        prefs[pref] = raw.split(SEP_LIST).map { if (it == oldName) newName else it }
+                            .joinToString(SEP_LIST)
+                    name.startsWith("max1tap_") ->
+                        prefs[pref] = raw.split(SEP_LIST).map { entry ->
+                            val parts = entry.split(SEP_PAIR, limit = 2)
+                            if (parts.size == 2 && parts[0] == oldName) newName + SEP_PAIR + parts[1] else entry
+                        }.joinToString(SEP_LIST)
+                }
+            }
+        }
+    }
 }

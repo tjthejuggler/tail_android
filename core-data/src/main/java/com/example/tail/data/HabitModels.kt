@@ -1667,6 +1667,38 @@ data class AppSettings(
      */
     val habitScheduleTimes: Map<String, String> = emptyMap(),
 
+    // ── Missed-habit reminders (nag when not done for N days) ──────────────
+    /**
+     * habit name → N. Once the habit has not been done for N days, a
+     * reminder is posted every day until it is done again. Absent = off.
+     * Configured per-habit in the edit mode panel.
+     */
+    val missedReminderDays: Map<String, Int> = emptyMap(),
+
+    /**
+     * Pill-log habit name → (pill name → N). The pill-log flavour of
+     * [missedReminderDays]: a separate gap threshold per tracked pill, so
+     * "no Creatine for 4 days" and "no Omega-3 for 2 days" can both nag.
+     */
+    val pillMissedReminderDays: Map<String, Map<String, Int>> = emptyMap(),
+
+    /**
+     * Daily "HH:mm" check time for the missed reminders — all of them are
+     * evaluated once a day at this time (the app-open catch-up covers a
+     * missed alarm). See [MissedReminders.DEFAULT_CHECK_TIME].
+     */
+    val missedReminderTime: String = MissedReminders.DEFAULT_CHECK_TIME,
+
+    /**
+     * habit name → "HH:mm". At that time each day, if the habit has not
+     * been logged yet today, a reminder is posted (see [DeadlineReminders]).
+     * Absent = off.
+     */
+    val deadlineTimes: Map<String, String> = emptyMap(),
+
+    /** Pill-log habit name → (pill name → "HH:mm"): the per-pill deadline. */
+    val pillDeadlineTimes: Map<String, Map<String, String>> = emptyMap(),
+
     // ── Custom Point Ranges settings ────────────────────────────────────────
     /**
      * Habits that have custom point ranges enabled.

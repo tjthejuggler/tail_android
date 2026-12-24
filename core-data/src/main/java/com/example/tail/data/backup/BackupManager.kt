@@ -1029,6 +1029,11 @@ class BackupManager(
         settingsRepo.saveGraphWeightUnit(s.graphWeightUnit)
         settingsRepo.saveTimelineExcludedHabits(s.timelineExcludedHabits.toSet())
         settingsRepo.saveHabitScheduleTimes(s.habitScheduleTimes)
+        settingsRepo.saveMissedReminderDays(s.missedReminderDays)
+        settingsRepo.savePillMissedReminderDays(s.pillMissedReminderDays)
+        settingsRepo.saveMissedReminderTime(s.missedReminderTime)
+        settingsRepo.saveDeadlineTimes(s.deadlineTimes)
+        settingsRepo.savePillDeadlineTimes(s.pillDeadlineTimes)
         settingsRepo.saveHabitTimerHabits(s.habitTimerHabits.toSet())
         settingsRepo.saveHabitCountdownHabits(s.habitCountdownHabits.toSet())
         settingsRepo.saveHabitCountdownSeconds(s.habitCountdownSeconds)
@@ -1494,6 +1499,11 @@ class BackupManager(
         graphWeightUnit = s.graphWeightUnit,
         timelineExcludedHabits = s.timelineExcludedHabits.toList(),
         habitScheduleTimes = s.habitScheduleTimes,
+        missedReminderDays = s.missedReminderDays,
+        pillMissedReminderDays = s.pillMissedReminderDays,
+        missedReminderTime = s.missedReminderTime,
+        deadlineTimes = s.deadlineTimes,
+        pillDeadlineTimes = s.pillDeadlineTimes,
         habitTimerHabits = s.habitTimerHabits.toList(),
         habitCountdownHabits = s.habitCountdownHabits.toList(),
         habitCountdownSeconds = s.habitCountdownSeconds,

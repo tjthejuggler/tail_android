@@ -582,6 +582,23 @@ class TextInputRepository {
      * Loads the internal backup copy of the text-log for [habitName].
      * Returns null if no internal backup exists.
      */
+    /** Moves the habit's internal backup to [newName] (no-op when it has none). */
+    fun renameInternalBackup(context: Context, oldName: String, newName: String) {
+        val dir = File(context.filesDir, BACKUP_DIR)
+        val from = File(dir, sanitizeFileName(oldName) + ".json")
+        val to = File(dir, sanitizeFileName(newName) + ".json")
+        if (!from.exists() || from == to) return
+        try {
+            to.delete()
+            if (!from.renameTo(to)) {
+                to.writeText(from.readText())
+                from.delete()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to rename internal backup for '$oldName': ${e.message}")
+        }
+    }
+
     fun loadInternalBackup(context: Context, habitName: String): Map<String, String>? {
         val file = File(context.filesDir, "$BACKUP_DIR/${sanitizeFileName(habitName)}.json")
         if (!file.exists()) return null

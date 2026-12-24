@@ -635,6 +635,25 @@ class GitHubRepository(private val context: Context) {
     private fun commitMessagesCacheFile(): File = File(cacheDir, "commit_messages.json")
 
     /**
+     * Moves the habit's entry in both habit-keyed caches (daily metrics,
+     * commit messages) to [newName], so a renamed habit keeps its fetched
+     * history instead of waiting for a manual backlog re-fetch.
+     */
+    suspend fun renameHabit(oldName: String, newName: String) = withContext(Dispatchers.IO) {
+        for (file in listOf(dailyMetricsCacheFile(), commitMessagesCacheFile())) {
+            try {
+                if (!file.exists()) continue
+                val json = JSONObject(file.readText())
+                if (!json.has(oldName)) continue
+                json.put(newName, json.remove(oldName))
+                file.writeText(json.toString())
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to rename cache for '$oldName': ${e.message}")
+            }
+        }
+    }
+
+    /**
      * Persists the per-day commit messages for [habitName] to internal storage
      * (`github_cache/commit_messages.json`), keyed by habit name, so the graph
      * can list the actual commit messages after process restarts without a

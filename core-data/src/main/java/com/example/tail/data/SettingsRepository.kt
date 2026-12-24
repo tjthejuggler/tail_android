@@ -194,6 +194,14 @@ private val KEY_BRIDGE_MOVIE_HABITS = stringSetPreferencesKey("bridge_movie_habi
 private val KEY_MOVIE_PROMPT_HANDLED = stringSetPreferencesKey("movie_prompt_handled")
 // Scheduled habit asks: habit name → daily "HH:mm" ask time
 private val KEY_HABIT_SCHEDULE_TIMES = stringPreferencesKey("habit_schedule_times")
+
+// Missed-habit reminders: habit → N days, pill-log habit → (pill → N), check time
+private val KEY_MISSED_REMINDER_DAYS = stringPreferencesKey("missed_reminder_days")
+private val KEY_PILL_MISSED_REMINDER_DAYS = stringPreferencesKey("pill_missed_reminder_days")
+private val KEY_MISSED_REMINDER_TIME = stringPreferencesKey("missed_reminder_time")
+// Not-done-by-this-time reminders: habit → "HH:mm", pill-log habit → (pill → "HH:mm")
+private val KEY_DEADLINE_TIMES = stringPreferencesKey("deadline_times")
+private val KEY_PILL_DEADLINE_TIMES = stringPreferencesKey("pill_deadline_times")
 // OMDb API key for IMDb ratings
 private val KEY_OMDB_API_KEY = stringPreferencesKey("omdb_api_key")
 // Day (yyyy-MM-dd) the automatic movie-minutes backlog last ran
@@ -1358,6 +1366,12 @@ class SettingsRepository(private val context: Context) {
             bridgeMovieHabits = prefs[KEY_BRIDGE_MOVIE_HABITS] ?: emptySet(),
             omdbApiKey = prefs[KEY_OMDB_API_KEY] ?: "",
             habitScheduleTimes = decodeFileUriMap(prefs[KEY_HABIT_SCHEDULE_TIMES] ?: ""),
+            missedReminderDays = decodeIntMap(prefs[KEY_MISSED_REMINDER_DAYS] ?: ""),
+            pillMissedReminderDays = MissedReminders.decodePillDays(prefs[KEY_PILL_MISSED_REMINDER_DAYS]),
+            missedReminderTime = prefs[KEY_MISSED_REMINDER_TIME]
+                ?: MissedReminders.DEFAULT_CHECK_TIME,
+            deadlineTimes = decodeFileUriMap(prefs[KEY_DEADLINE_TIMES] ?: ""),
+            pillDeadlineTimes = DeadlineReminders.decodePillTimes(prefs[KEY_PILL_DEADLINE_TIMES]),
             customPointRangesHabits = prefs[KEY_CUSTOM_POINT_RANGES_HABITS] ?: emptySet(),
             customPointRanges = decodePointRangesMap(customPointRangesRaw),
             graphValueModeHabits = decodeIntMap(graphValueModeHabitsRaw),
@@ -2147,6 +2161,35 @@ class SettingsRepository(private val context: Context) {
     /** Saves the habit name → daily "HH:mm" ask-time map for scheduled asks. */
     suspend fun saveHabitScheduleTimes(times: Map<String, String>) {
         context.dataStore.edit { prefs -> prefs[KEY_HABIT_SCHEDULE_TIMES] = encodeFileUriMap(times) }
+    }
+
+    /** Saves the habit → N-days map of the missed-habit reminders. */
+    suspend fun saveMissedReminderDays(days: Map<String, Int>) {
+        context.dataStore.edit { prefs -> prefs[KEY_MISSED_REMINDER_DAYS] = encodeIntMap(days) }
+    }
+
+    /** Saves the per-pill missed-reminder thresholds (pill-log habit → pill → N days). */
+    suspend fun savePillMissedReminderDays(days: Map<String, Map<String, Int>>) {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_PILL_MISSED_REMINDER_DAYS] = MissedReminders.encodePillDays(days)
+        }
+    }
+
+    /** Saves the daily "HH:mm" check time of the missed reminders. */
+    suspend fun saveMissedReminderTime(time: String) {
+        context.dataStore.edit { prefs -> prefs[KEY_MISSED_REMINDER_TIME] = time }
+    }
+
+    /** Saves the habit → "HH:mm" map of the not-done-by-this-time reminders. */
+    suspend fun saveDeadlineTimes(times: Map<String, String>) {
+        context.dataStore.edit { prefs -> prefs[KEY_DEADLINE_TIMES] = encodeFileUriMap(times) }
+    }
+
+    /** Saves the per-pill not-done-by-this-time times (habit → pill → "HH:mm"). */
+    suspend fun savePillDeadlineTimes(times: Map<String, Map<String, String>>) {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_PILL_DEADLINE_TIMES] = DeadlineReminders.encodePillTimes(times)
+        }
     }
 
     /** Returns the "title@lastWatched" markers of movie prompts already handled. */

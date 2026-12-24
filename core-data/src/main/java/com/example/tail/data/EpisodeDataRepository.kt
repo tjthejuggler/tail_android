@@ -66,6 +66,29 @@ class EpisodeDataRepository {
 
         fun episodeUriOrNull(uriString: String?): Uri? =
             uriString?.takeIf { it.isNotBlank() }?.let(Uri::parse)
+
+        /**
+         * Moves the habit's INTERNAL episode store to [newName] so dated
+         * injury/sick episodes survive a rename (no-op when it has none).
+         */
+        fun renameHabit(context: Context, oldName: String, newName: String) {
+            val from = File(context.filesDir, DIR).resolve(
+                oldName.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(100) + ".json"
+            )
+            val to = File(context.filesDir, DIR).resolve(
+                newName.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(100) + ".json"
+            )
+            if (!from.exists() || from == to) return
+            try {
+                to.delete()
+                if (!from.renameTo(to)) {
+                    to.writeText(from.readText())
+                    from.delete()
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to rename episode store for '$oldName': ${e.message}")
+            }
+        }
     }
 
     // ── Internal store ────────────────────────────────────────────────────

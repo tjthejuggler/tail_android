@@ -150,6 +150,8 @@ private fun NotificationAskRow(
     val emoji = when (ask.type) {
         HabitNotification.TYPE_MOVIE -> "🎬"
         HabitNotification.TYPE_INFO -> "⚠️"
+        HabitNotification.TYPE_MISSED -> "⏰"
+        HabitNotification.TYPE_DEADLINE -> "⏳"
         else -> "❓"
     }
     val timeLabel = try {

@@ -49,6 +49,21 @@ data class HabitNotification(
          */
         const val TYPE_INFO = "info"
 
+        /**
+         * Missed-habit reminder ("no Creatine in 4 days"), re-posted every
+         * day past the threshold until done. "Yes" logs the habit — for the
+         * pill flavour the pill named in the payload — like a scheduled ask;
+         * "No" only dismisses today's reminder.
+         */
+        const val TYPE_MISSED = "missed"
+
+        /**
+         * Not-done-by-this-time reminder ("Creatine isn't logged yet"):
+         * posted at the target's daily time when it has no entry today.
+         * "Yes" logs it like a missed reminder; "No" dismisses it.
+         */
+        const val TYPE_DEADLINE = "deadline"
+
         /** Builds the stable id for a scheduled ask of [habitName] on [date]. */
         fun scheduleId(habitName: String, date: String): String =
             "schedule:$habitName:$date"

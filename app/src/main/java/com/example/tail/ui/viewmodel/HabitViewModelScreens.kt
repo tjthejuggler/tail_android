@@ -1680,26 +1680,24 @@ fun HabitViewModel.deleteHabitData(habitName: String) {
 
 /**
  * Renames a habit from [oldName] to [newName].
- * Updates the database and all settings that reference the habit name.
- */
-
-
-/**
- * Renames a habit from [oldName] to [newName].
- * Updates the database and all settings that reference the habit name.
+ *
+ * A rename is ONLY a name change. The habits database (every slot keyed by
+ * the name), every habit-keyed setting ([com.example.tail.data.HabitRename])
+ * and every internal store keyed by the name ([renameHabitInStores]) move
+ * to the new name — history, types, associations, notifications, timers.
  */
 fun HabitViewModel.renameHabit(oldName: String, newName: String) {
     viewModelScope.launch {
         if (oldName == newName) return@launch
         if (newName.isBlank()) return@launch
-        
+
         try {
             val uri = lastLoadedUri
             if (uri.isEmpty()) {
                 Log.e(TAG, "renameHabit: no URI loaded")
                 return@launch
             }
-            
+
             // Rename in database. Capture the freshly-written DB and refresh the
             // in-memory cache from it. CRITICAL: cachedPhoneDb is the single source
             // of truth for rebuildHabitList(), every history/graph view, and every
@@ -1712,279 +1710,35 @@ fun HabitViewModel.renameHabit(oldName: String, newName: String) {
             // Drop any per-screen/per-date display caches that still reference the
             // old name; they are rebuilt lazily from the now-correct cachedPhoneDb.
             screenHabitCache.clear()
-            
-            // Update all settings that reference the habit name
+
             val settings = _settings.value
-            
-            // Update habitOrder
-            val newHabitOrder = settings.habitOrder.map { if (it == oldName) newName else it }
-            
-            // Update habitScreens
-            val newHabitScreens = settings.habitScreens.map { screen ->
-                screen.copy(habitNames = screen.habitNames.map { if (it == oldName) newName else it })
-            }
-            
-            // Update all maps and sets that reference habit names
-            fun <K, V> Map<K, V>.replaceKey(oldKey: K, newKey: K): Map<K, V> {
-                if (oldKey !in this) return this
-                val mutable = this.toMutableMap()
-                mutable[newKey] = mutable.remove(oldKey)!!
-                return mutable
-            }
-            
-            fun <T> Set<T>.replaceElement(oldElement: T, newElement: T): Set<T> {
-                if (oldElement !in this) return this
-                val mutable = this.toMutableSet()
-                mutable.remove(oldElement)
-                mutable.add(newElement)
-                return mutable
-            }
-            
-            fun <K> Map<K, Set<String>>.replaceInValueSets(oldKey: String, newKey: String): Map<K, Set<String>> {
-                return mapValues { (_, set) ->
-                    set.map { if (it == oldKey) newKey else it }.toSet()
-                }
-            }
-            
-            fun <K> Map<K, List<String>>.replaceInValueLists(oldKey: String, newKey: String): Map<K, List<String>> {
-                return mapValues { (_, list) ->
-                    list.map { if (it == oldKey) newKey else it }
-                }
-            }
-
-            // Renames a habit both as map key AND inside the value sets — needed
-            // for conditionalLinkedHabits, whose keys are conditional habit names.
-            fun Map<String, Set<String>>.replaceKeysAndValues(oldName: String, newName: String): Map<String, Set<String>> {
-                return mapKeys { (k, _) -> if (k == oldName) newName else k }
-                    .mapValues { (_, set) -> set.map { if (it == oldName) newName else it }.toSet() }
-            }
-
-            // Renames a habit as outer key and as inner key of a nested map —
-            // needed for conditionalLinkValues (source → linked → value key).
-            fun Map<String, Map<String, String>>.replaceKeysAndInnerKeys(oldName: String, newName: String): Map<String, Map<String, String>> {
-                return mapKeys { (k, _) -> if (k == oldName) newName else k }
-                    .mapValues { (_, inner) -> inner.mapKeys { (k, _) -> if (k == oldName) newName else k } }
-            }
-
-            // Renames a habit as outer key and as inner key of a nested int map —
-            // needed for conditionalLinkAmounts (source → linked → feed amount).
-            fun Map<String, Map<String, Int>>.replaceIntKeysAndInnerKeys(oldName: String, newName: String): Map<String, Map<String, Int>> {
-                return mapKeys { (k, _) -> if (k == oldName) newName else k }
-                    .mapValues { (_, inner) -> inner.mapKeys { (k, _) -> if (k == oldName) newName else k } }
-            }
-            
-            val newSettings = settings.copy(
-                habitOrder = newHabitOrder,
-                habitScreens = newHabitScreens,
-                customInputHabits = settings.customInputHabits.replaceElement(oldName, newName),
-                textInputHabits = settings.textInputHabits.replaceElement(oldName, newName),
-                textInputOptionsHabits = settings.textInputOptionsHabits.replaceElement(oldName, newName),
-                sharableTextHabits = settings.sharableTextHabits.replaceElement(oldName, newName),
-                inuitTextHabits = settings.inuitTextHabits.replaceElement(oldName, newName),
-                textInputFileUris = settings.textInputFileUris.replaceKey(oldName, newName),
-                textInputOptionDescriptions = settings.textInputOptionDescriptions.replaceKey(oldName, newName),
-                textInputHiddenGroupings = settings.textInputHiddenGroupings.replaceKey(oldName, newName),
+            val newSettings = com.example.tail.data.HabitRename.settings(
+                settings, oldName, newName,
                 // renamedHabitIcons re-keys an existing override AND materialises the
                 // hardcoded HABIT_ICON default (keyed by the original name) as an
                 // explicit override under the new name — otherwise a renamed habit
                 // whose icon came from the defaults loses its icon entirely.
-                habitIcons = renamedHabitIcons(oldName, newName, settings.habitIcons),
-                habitIconScales = settings.habitIconScales.replaceKey(oldName, newName),
-                datedEntryHabits = settings.datedEntryHabits.replaceElement(oldName, newName),
-                datedEntryFileUris = settings.datedEntryFileUris.replaceKey(oldName, newName),
-                datedEntryFileSizes = settings.datedEntryFileSizes.replaceKey(oldName, newName),
-                habitDividers = settings.habitDividers.replaceKey(oldName, newName),
-                conditionalHabits = settings.conditionalHabits.replaceElement(oldName, newName),
-                conditionalLinkedHabits = settings.conditionalLinkedHabits.replaceKeysAndValues(oldName, newName),
-                conditionalLinkValues = settings.conditionalLinkValues.replaceKeysAndInnerKeys(oldName, newName),
-                conditionalLinkAmounts = settings.conditionalLinkAmounts.replaceIntKeysAndInnerKeys(oldName, newName),
-                conditionalFeedMaxOneHabits = settings.conditionalFeedMaxOneHabits.replaceElement(oldName, newName),
-                conditionalFeedPointsHabits = settings.conditionalFeedPointsHabits.replaceElement(oldName, newName),
-                subtypedHabits = settings.subtypedHabits.replaceElement(oldName, newName),
-                habitSubtypes = settings.habitSubtypes.replaceKey(oldName, newName),
-                subtypeDataFileUris = settings.subtypeDataFileUris.replaceKey(oldName, newName),
-                sleepHabits = settings.sleepHabits.replaceElement(oldName, newName),
-                sleepHabitVariants = settings.sleepHabitVariants.replaceKey(oldName, newName),
-                timedHabits = settings.timedHabits.replaceElement(oldName, newName),
-                timedDataFileUris = settings.timedDataFileUris.replaceKey(oldName, newName),
-                timelessHabits = settings.timelessHabits.replaceElement(oldName, newName),
-                disabledHabits = settings.disabledHabits.replaceElement(oldName, newName),
-                noPointsHabits = settings.noPointsHabits.replaceElement(oldName, newName),
-                secondaryValueHabits = settings.secondaryValueHabits.replaceElement(oldName, newName),
-                secondaryValueFallbackHabits = settings.secondaryValueFallbackHabits.replaceElement(oldName, newName),
-                voiceTriggerHabits = settings.voiceTriggerHabits.replaceElement(oldName, newName),
-                voiceTriggerWords = settings.voiceTriggerWords.replaceKey(oldName, newName),
-                voiceTriggerIncrements = settings.voiceTriggerIncrements.replaceKey(oldName, newName),
-                voiceSubtypeHabits = settings.voiceSubtypeHabits.replaceElement(oldName, newName),
-                customInputAmounts = settings.customInputAmounts.replaceKey(oldName, newName),
-                customInputRecentAmounts = settings.customInputRecentAmounts.replaceKey(oldName, newName),
-                mapStatsHabits = settings.mapStatsHabits.replaceElement(oldName, newName),
-                mapStatsShowTextHabits = settings.mapStatsShowTextHabits.replaceElement(oldName, newName),
-                garminHabitLinks = settings.garminHabitLinks.replaceKey(oldName, newName),
-                chessComHabitLinks = settings.chessComHabitLinks.replaceKey(oldName, newName),
-                // Environment links must follow the rename too, otherwise the
-                // stale old-name link resurrects a phantom habit on every sync.
-                environmentHabitMetrics = settings.environmentHabitMetrics.replaceKey(oldName, newName),
-                githubRepoUrls = settings.githubRepoUrls.replaceKey(oldName, newName),
-                githubMetrics = settings.githubMetrics.replaceKey(oldName, newName),
-                mediaHabits = settings.mediaHabits.replaceElement(oldName, newName),
-                mediaApps = settings.mediaApps.replaceKey(oldName, newName),
-                customPointRangesHabits = settings.customPointRangesHabits.replaceElement(oldName, newName),
-                customPointRanges = settings.customPointRanges.replaceKey(oldName, newName),
-                graphValueModeHabits = settings.graphValueModeHabits.replaceKey(oldName, newName),
-                graphMetricSelection = settings.graphMetricSelection.replaceKey(oldName, newName),
-                graphInterpolateZeroMetrics = settings.graphInterpolateZeroMetrics.replaceKey(oldName, newName),
-                habitNotes = settings.habitNotes.replaceKey(oldName, newName),
-                valueDisplayLabels = settings.valueDisplayLabels.replaceKey(oldName, newName),
-                maxOneHabits = settings.maxOneHabits.replaceElement(oldName, newName),
-                invertedBinaryHabits = settings.invertedBinaryHabits.replaceElement(oldName, newName),
-                recordNotifHabits = settings.recordNotifHabits.replaceElement(oldName, newName),
-                bridgeMovieHabits = settings.bridgeMovieHabits.replaceElement(oldName, newName),
-                pcWidgetHabits = settings.pcWidgetHabits.replaceElement(oldName, newName),
-                rollForwardHabits = settings.rollForwardHabits.replaceElement(oldName, newName),
-                rollForwardManualDates = settings.rollForwardManualDates.replaceKey(oldName, newName),
-                mealHabits = settings.mealHabits.replaceElement(oldName, newName),
-                weightsHabits = settings.weightsHabits.replaceElement(oldName, newName),
-                weightsRecentExercises = settings.weightsRecentExercises.replaceKey(oldName, newName),
-                weightsExerciseDefaults = settings.weightsExerciseDefaults.replaceKey(oldName, newName),
-                cameraHabits = settings.cameraHabits.replaceElement(oldName, newName),
-                habitAppAssociations = settings.habitAppAssociations.replaceKey(oldName, newName),
-                habitLinkAssociations = settings.habitLinkAssociations.replaceKey(oldName, newName),
-                habitLongPressActions = settings.habitLongPressActions.replaceKey(oldName, newName),
-                habitLongPressUrls = settings.habitLongPressUrls.replaceKey(oldName, newName),
-                habitLongPressUrlApps = settings.habitLongPressUrlApps.replaceKey(oldName, newName),
-                widgetTriggerHabits = settings.widgetTriggerHabits.replaceElement(oldName, newName),
-                widgetTriggerApps = settings.widgetTriggerApps.replaceKey(oldName, newName),
-                widgetTimerMinutesPrimary = settings.widgetTimerMinutesPrimary.replaceElement(oldName, newName),
-                widgetPersistentTimerHabits = settings.widgetPersistentTimerHabits.replaceElement(oldName, newName),
-                minutesEnabledHabits = settings.minutesEnabledHabits.replaceElement(oldName, newName),
-                minutesPrimaryFallbacks = settings.minutesPrimaryFallbacks.replaceKey(oldName, newName),
-                habitTimerHabits = settings.habitTimerHabits.replaceElement(oldName, newName),
-                habitCountdownHabits = settings.habitCountdownHabits.replaceElement(oldName, newName),
-                habitCountdownSeconds = settings.habitCountdownSeconds.replaceKey(oldName, newName),
-                mapMainHabit = if (settings.mapMainHabit == oldName) newName else settings.mapMainHabit
+                habitIcons = renamedHabitIcons(oldName, newName, settings.habitIcons)
             )
-            
-            // Save all updated settings
-            settingsRepo.saveHabitOrder(newHabitOrder)
-            settingsRepo.saveHabitScreens(newHabitScreens)
-            settingsRepo.saveCustomInputHabits(newSettings.customInputHabits)
-            settingsRepo.saveTextInputHabits(newSettings.textInputHabits)
-            settingsRepo.saveTextInputOptionsHabits(newSettings.textInputOptionsHabits)
-            settingsRepo.saveSharableTextHabits(newSettings.sharableTextHabits)
-            settingsRepo.saveInuitTextHabits(newSettings.inuitTextHabits)
-            settingsRepo.saveTextInputFileUris(newSettings.textInputFileUris)
-            settingsRepo.saveTextInputOptionDescriptions(newSettings.textInputOptionDescriptions)
-            settingsRepo.saveTextInputHiddenGroupings(newSettings.textInputHiddenGroupings)
-            settingsRepo.saveHabitIcons(newSettings.habitIcons)
-            settingsRepo.saveHabitIconScales(newSettings.habitIconScales)
-            settingsRepo.saveDatedEntryHabits(newSettings.datedEntryHabits)
-            settingsRepo.saveDatedEntryFileUris(newSettings.datedEntryFileUris)
-            settingsRepo.saveDatedEntryFileSizes(newSettings.datedEntryFileSizes)
-            settingsRepo.saveHabitDividers(newSettings.habitDividers)
-            settingsRepo.saveConditionalHabits(newSettings.conditionalHabits)
-            settingsRepo.saveConditionalLinkedHabits(newSettings.conditionalLinkedHabits)
-            settingsRepo.saveConditionalLinkValues(newSettings.conditionalLinkValues)
-            settingsRepo.saveConditionalLinkAmounts(newSettings.conditionalLinkAmounts)
-            settingsRepo.saveSubtypedHabits(newSettings.subtypedHabits)
-            settingsRepo.saveHabitSubtypes(newSettings.habitSubtypes)
-            settingsRepo.saveSubtypeDataFileUris(newSettings.subtypeDataFileUris)
-            settingsRepo.saveTimedHabits(newSettings.timedHabits)
-            settingsRepo.saveTimedDataFileUris(newSettings.timedDataFileUris)
-            settingsRepo.saveTimelessHabits(newSettings.timelessHabits)
-            settingsRepo.saveDisabledHabits(newSettings.disabledHabits)
-            settingsRepo.saveNoPointsHabits(newSettings.noPointsHabits)
-            settingsRepo.saveSecondaryValueHabits(newSettings.secondaryValueHabits)
-            settingsRepo.saveSecondaryValueFallbackHabits(newSettings.secondaryValueFallbackHabits)
-            settingsRepo.saveVoiceTriggerHabits(newSettings.voiceTriggerHabits)
-            settingsRepo.saveVoiceTriggerWords(newSettings.voiceTriggerWords)
-            settingsRepo.saveVoiceTriggerIncrements(newSettings.voiceTriggerIncrements)
-            settingsRepo.saveVoiceSubtypeHabits(newSettings.voiceSubtypeHabits)
-            settingsRepo.saveCustomInputAmounts(newSettings.customInputAmounts)
-            settingsRepo.saveCustomInputRecentAmounts(newSettings.customInputRecentAmounts)
-            settingsRepo.saveMapStatsHabits(newSettings.mapStatsHabits)
-            settingsRepo.saveMapStatsShowTextHabits(newSettings.mapStatsShowTextHabits)
-            settingsRepo.saveGarminHabitLinks(newSettings.garminHabitLinks)
-            settingsRepo.saveChessComHabitLinks(newSettings.chessComHabitLinks)
-            settingsRepo.saveEnvironmentHabitMetrics(newSettings.environmentHabitMetrics)
-            settingsRepo.saveGithubRepoUrls(newSettings.githubRepoUrls)
-            settingsRepo.saveGithubMetrics(newSettings.githubMetrics)
-            settingsRepo.saveMediaHabits(newSettings.mediaHabits)
-            settingsRepo.saveMediaApps(newSettings.mediaApps)
-            settingsRepo.saveCustomPointRangesHabits(newSettings.customPointRangesHabits)
-            settingsRepo.saveCustomPointRanges(newSettings.customPointRanges)
-            settingsRepo.saveGraphValueModeHabits(newSettings.graphValueModeHabits)
-            settingsRepo.saveGraphMetricSelection(newSettings.graphMetricSelection)
-            settingsRepo.saveGraphInterpolateZeroMetrics(newSettings.graphInterpolateZeroMetrics)
-            settingsRepo.saveHabitNotes(newSettings.habitNotes)
-            settingsRepo.saveValueDisplayLabels(newSettings.valueDisplayLabels)
-            settingsRepo.saveMaxOneHabits(newSettings.maxOneHabits)
-            settingsRepo.saveInvertedBinaryHabits(newSettings.invertedBinaryHabits)
-            settingsRepo.saveBridgeMovieHabits(newSettings.bridgeMovieHabits)
-            settingsRepo.savePcWidgetHabits(newSettings.pcWidgetHabits)
-            settingsRepo.saveRollForwardHabits(newSettings.rollForwardHabits)
-            settingsRepo.saveRollForwardManualDates(newSettings.rollForwardManualDates)
-            settingsRepo.saveMealHabits(newSettings.mealHabits)
-            settingsRepo.saveWeightsHabits(newSettings.weightsHabits)
-            settingsRepo.saveWeightsRecentExercises(newSettings.weightsRecentExercises)
-            settingsRepo.saveWeightsExerciseDefaults(newSettings.weightsExerciseDefaults)
-            settingsRepo.saveCameraHabits(newSettings.cameraHabits)
-            settingsRepo.saveHabitAppAssociations(newSettings.habitAppAssociations)
-            settingsRepo.saveHabitLinkAssociations(newSettings.habitLinkAssociations)
-            settingsRepo.saveHabitLongPressActions(newSettings.habitLongPressActions)
-            settingsRepo.saveHabitLongPressUrls(newSettings.habitLongPressUrls)
-            settingsRepo.saveHabitLongPressUrlApps(newSettings.habitLongPressUrlApps)
-            settingsRepo.saveWidgetTriggerHabits(newSettings.widgetTriggerHabits)
-            settingsRepo.saveWidgetTriggerApps(newSettings.widgetTriggerApps)
-            settingsRepo.saveWidgetTimerMinutesPrimary(newSettings.widgetTimerMinutesPrimary)
-            settingsRepo.saveWidgetPersistentTimerHabits(newSettings.widgetPersistentTimerHabits)
-            settingsRepo.saveMinutesEnabledHabits(newSettings.minutesEnabledHabits)
-            settingsRepo.saveMinutesPrimaryFallbacks(newSettings.minutesPrimaryFallbacks)
-            settingsRepo.saveHabitTimerHabits(newSettings.habitTimerHabits)
-            settingsRepo.saveHabitCountdownHabits(newSettings.habitCountdownHabits)
-            settingsRepo.saveHabitCountdownSeconds(newSettings.habitCountdownSeconds)
-            settingsRepo.saveMapMainHabit(newSettings.mapMainHabit)
-            
-            // Rename in the internal timestamp file so historical timestamps survive
-            timestampRepo.renameHabit(oldName, newName)
-            amountLogRepo.renameHabit(oldName, newName)
 
-            // Rename in the internal subtype/timed stores so breakdowns and
-            // timed sessions survive the rename too
-            subtypeDataRepo.renameHabit(oldName, newName)
-            timedDataRepo.renameHabit(oldName, newName)
-            recordTrackingRepo.renameHabit(oldName, newName)
-            sleepDataRepo.renameHabit(oldName, newName)
+            saveRenamedSettings(settingsRepo, newSettings)
+            renameHabitInStores(oldName, newName, newSettings)
 
-            // Rename in the weights exercise-name sidecar so per-day exercise
-            // attribution (PB display, graph filter, edit screen) survives too
-            weightsExerciseRepo.renameHabit(oldName, newName)
-            _weightsExerciseNames.value = weightsExerciseRepo.loadAll()
-
-            // Rename in the per-set weights sidecar so the individual set
-            // records (edit-mode list, timestamp badges) survive too
-            weightsSetsRepo.renameHabit(oldName, newName)
-            _weightsSets.value = weightsSetsRepo.loadAll()
-
-            // Rename in the all-time records sidecar so the PR history
-            // (weight/reps records + their dates/locations) survives too
-            weightsRecordsRepo.renameHabit(oldName, newName)
-            
             _settings.value = newSettings
-            _habitOrder.value = newHabitOrder
-            _habitScreens.value = newHabitScreens
-            
+            _habitOrder.value = newSettings.habitOrder
+            _habitScreens.value = newSettings.habitScreens
+
             // Rebuild habit list with new name
             rebuildHabitList()
-            
+
             // Sync to relay file if configured
             val relayUri = newSettings.screensRelayFileUri
             if (relayUri.isNotEmpty()) {
-                writeScreensRelayFile(newHabitScreens, _activeScreenIndex.value, relayUri)
+                writeScreensRelayFile(newSettings.habitScreens, _activeScreenIndex.value, relayUri)
             }
             // Keep the PC floating-widget config in step with the rename
             pushPcWidgetConfig()
-            
+
             Log.i(TAG, "renameHabit: successfully renamed '$oldName' to '$newName'")
         } catch (e: Exception) {
             Log.e(TAG, "renameHabit: failed to rename habit", e)

@@ -1,6 +1,10 @@
 package com.example.tail.ui.grid
 
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -518,6 +522,45 @@ internal fun EditBarHost(
             }
         },
         widgetTriggerHabits = settings.widgetTriggerHabits,
+        // Missed reminder (edit panel) — a content slot like the link
+        // association above, so EditModeControlBar gains one argument only.
+        missedReminderContent = {
+            if (selectedHabitName != null) {
+                val isPillLog = selectedHabitName in settings.pillLogHabits
+                MissedReminderSection(
+                    habitName = selectedHabitName,
+                    isPillLog = isPillLog,
+                    days = settings.missedReminderDays[selectedHabitName],
+                    pillDays = settings.pillMissedReminderDays[selectedHabitName].orEmpty(),
+                    catalog = if (isPillLog) {
+                        (com.example.tail.data.PillLogParser.DEFAULT_CATALOG.keys +
+                            settings.pillCatalog.keys)
+                            .filter { it !in com.example.tail.data.PillLogParser.LEGACY_REMOVED_CATALOG_KEYS }
+                            .distinct()
+                    } else emptyList(),
+                    checkTime = settings.missedReminderTime,
+                    onSetDays = { name, days -> viewModel.setMissedReminderDays(name, days) },
+                    onSetPillDays = { name, pill, days ->
+                        viewModel.setPillMissedReminderDays(name, pill, days)
+                    },
+                    onSetTime = { time -> viewModel.setMissedReminderTime(time) }
+                )
+                val pillCatalog = (com.example.tail.data.PillLogParser.DEFAULT_CATALOG.keys +
+                    settings.pillCatalog.keys)
+                    .filter { it !in com.example.tail.data.PillLogParser.LEGACY_REMOVED_CATALOG_KEYS }
+                    .distinct()
+                Spacer(modifier = Modifier.height(6.dp))
+                DeadlineReminderSection(
+                    habitName = selectedHabitName,
+                    isPillLog = isPillLog,
+                    time = settings.deadlineTimes[selectedHabitName],
+                    pillTimes = settings.pillDeadlineTimes[selectedHabitName].orEmpty(),
+                    catalog = if (isPillLog) pillCatalog else emptyList(),
+                    onSetTime = { name, time -> viewModel.setDeadlineTime(name, time) },
+                    onSetPillTime = { name, pill, time -> viewModel.setPillDeadlineTime(name, pill, time) }
+                )
+            }
+        },
         widgetTriggerApps = settings.widgetTriggerApps,
         onToggleWidgetTrigger = { name -> viewModel.toggleWidgetTrigger(name) },
         onSetWidgetTriggerApp = onPickWidgetTriggerApp,

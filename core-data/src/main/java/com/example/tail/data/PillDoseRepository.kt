@@ -72,6 +72,27 @@ class PillDoseRepository {
         load(context, habitName).days[date.toString()] ?: PillDayDoses()
 
     /**
+     * Moves the habit's dose sidecar to [newName] so the structured pill
+     * history stays attached to a renamed pill-log habit (recomputable, but
+     * a rename must not look like data loss). No-op when it has none.
+     */
+    suspend fun renameHabit(context: Context, oldName: String, newName: String) =
+        withContext(Dispatchers.IO) {
+            val from = fileFor(context, oldName)
+            val to = fileFor(context, newName)
+            if (!from.exists() || from == to) return@withContext
+            try {
+                to.delete()
+                if (!from.renameTo(to)) {
+                    to.writeText(from.readText())
+                    from.delete()
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to rename dose file for '$oldName': ${e.message}")
+            }
+        }
+
+    /**
      * Recomputes one day's entry from that day's raw log lines and persists it.
      */
     suspend fun recomputeDay(

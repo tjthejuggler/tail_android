@@ -178,6 +178,22 @@ class MealLogRepository(private val context: Context) {
             .toMap()
     }
 
+    /** Moves the habit's log file to [newName] (no-op when it has no logs). */
+    fun renameHabit(oldName: String, newName: String) {
+        val from = logFile(oldName)
+        val to = logFile(newName)
+        if (!from.exists() || from == to) return
+        try {
+            to.delete()
+            if (!from.renameTo(to)) {
+                to.writeText(from.readText())
+                from.delete()
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to rename meal logs for '$oldName'", e)
+        }
+    }
+
     /** Adds a new meal log entry and persists it. */
     fun addLog(log: MealLog) {
         try {

@@ -241,6 +241,36 @@ object WidgetTimerStore {
         return result
     }
 
+    /**
+     * Moves a habit's live timer state (running clock, banked millis, multi-
+     * group membership) to [newName], so a timer keeps running across a
+     * rename. No-op when the habit has no timer state.
+     */
+    fun renameHabit(context: Context, oldName: String, newName: String) {
+        val p = prefs(context)
+        val all = p.all
+        val moves = listOf(KEY_PREFIX, BANK_PREFIX, MULTI_PREFIX).mapNotNull { prefix ->
+            val full = prefix + oldName
+            when (val v = all[full]) {
+                is Long -> full to { e: android.content.SharedPreferences.Editor -> e.putLong(prefix + newName, v) }
+                is Boolean -> full to { e: android.content.SharedPreferences.Editor -> e.putBoolean(prefix + newName, v) }
+                else -> null
+            }
+        }
+        val journal = drillJournal(context)
+        val journalTouches = journal.any { it.habit == oldName }
+        if (moves.isEmpty() && !journalTouches) return
+        val editor = p.edit()
+        moves.forEach { (oldKey, put) -> editor.remove(oldKey).also { put(editor) } }
+        if (journalTouches) {
+            val arr = org.json.JSONArray()
+            journal.map { if (it.habit == oldName) it.copy(habit = newName) else it }
+                .forEach { sp -> arr.put(org.json.JSONObject().put("h", sp.habit).put("s", sp.start).put("e", sp.end)) }
+            editor.putString(DRILL_JOURNAL, arr.toString())
+        }
+        editor.apply()
+    }
+
     /** Rounds a millis duration to whole minutes (>= 30 s rounds up). */
     fun roundMillisToMinutes(millis: Long): Int =
         Math.round(millis / 60000.0).toInt().coerceAtLeast(0)

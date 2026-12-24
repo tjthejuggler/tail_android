@@ -275,6 +275,13 @@ data class SettingsSection(
     val timelineExcludedHabits: List<String> = emptyList(),
     // Scheduled asks (daily notification prompts)
     val habitScheduleTimes: Map<String, String> = emptyMap(),
+    // Missed-habit reminders (nag after N days without)
+    val missedReminderDays: Map<String, Int> = emptyMap(),
+    val pillMissedReminderDays: Map<String, Map<String, Int>> = emptyMap(),
+    val missedReminderTime: String = "20:00",
+    // Not-done-by-this-time reminders
+    val deadlineTimes: Map<String, String> = emptyMap(),
+    val pillDeadlineTimes: Map<String, Map<String, String>> = emptyMap(),
     // Habit stopwatches (legacy field name from before the rename)
     val habitTimerHabits: List<String> = emptyList(),
     // Per-habit "Habit Timer" countdown type: habits with it enabled + remembered length (seconds)

@@ -23,6 +23,8 @@ object HabitNotifier {
     const val CHANNEL_ID = "habit_asks"
     const val CHANNEL_ID_MOVIES = "habit_asks_movies"
     const val CHANNEL_ID_INFO = "habit_notices"
+    const val CHANNEL_ID_MISSED = "habit_missed"
+    const val CHANNEL_ID_DEADLINE = "habit_deadlines"
 
     /**
      * Channel for [ask] — one per category so the user (and companion
@@ -33,6 +35,8 @@ object HabitNotifier {
     fun channelIdFor(ask: HabitNotification): String = when (ask.type) {
         HabitNotification.TYPE_MOVIE -> CHANNEL_ID_MOVIES
         HabitNotification.TYPE_INFO -> CHANNEL_ID_INFO
+        HabitNotification.TYPE_MISSED -> CHANNEL_ID_MISSED
+        HabitNotification.TYPE_DEADLINE -> CHANNEL_ID_DEADLINE
         else -> CHANNEL_ID
     }
 
@@ -64,6 +68,20 @@ object HabitNotifier {
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
                 description = "Informational notices waiting for an acknowledgement"
+            },
+            NotificationChannel(
+                CHANNEL_ID_MISSED,
+                "Missed-habit reminders",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Reminds you every day once a habit (or one pill) has not been logged for N days"
+            },
+            NotificationChannel(
+                CHANNEL_ID_DEADLINE,
+                "Not-done-by-time reminders",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Reminds you at a set time of day when a habit (or one pill) has not been logged yet today"
             }
         )
         nm.createNotificationChannels(channels)
@@ -109,6 +127,8 @@ object HabitNotifier {
         val emoji = when (ask.type) {
             HabitNotification.TYPE_MOVIE -> "🎬"
             HabitNotification.TYPE_INFO -> "⚠️"
+            HabitNotification.TYPE_MISSED -> "⏰"
+            HabitNotification.TYPE_DEADLINE -> "⏳"
             else -> "❓"
         }
         val builder = Notification.Builder(context, channelIdFor(ask))

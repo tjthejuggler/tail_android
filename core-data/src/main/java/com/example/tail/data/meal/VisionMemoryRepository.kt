@@ -89,6 +89,13 @@ class VisionMemoryRepository(private val context: Context) {
         saveEntries(loadEntries().filterNot { it.id == id })
     }
 
+    /** Points every taught image → habit association at [newName]. */
+    fun renameHabit(oldName: String, newName: String) {
+        val entries = loadEntries()
+        if (entries.none { it.habitName == oldName }) return
+        saveEntries(entries.map { if (it.habitName == oldName) it.copy(habitName = newName) else it })
+    }
+
     /**
      * Formats the memory as a text block for injection into the vision
      * system prompt. Returns an empty string when nothing has been taught.

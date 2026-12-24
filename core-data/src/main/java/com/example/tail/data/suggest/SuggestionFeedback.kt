@@ -159,6 +159,29 @@ object SuggestionFeedback {
     /** Drops entries untouched for [RETENTION_DAYS]. */
     fun prune(json: String, nowEpochDay: Long): String = pruneObj(parseRoot(json), nowEpochDay).toString()
 
+    /** Re-keys one habit's learned counters; the store is untouched when absent. */
+    fun rename(json: String, oldName: String, newName: String): String {
+        val root = parseRoot(json)
+        val entry = root.optJSONObject(oldName) ?: return json
+        root.put(newName, entry)
+        root.remove(oldName)
+        return root.toString()
+    }
+
+    /** Applies [rename] to the persisted store (a habit rename keeps its ranking). */
+    fun renameHabit(context: android.content.Context, oldName: String, newName: String) {
+        try {
+            synchronized(ioLock) {
+                val p = prefs(context)
+                val raw = p.getString(KEY_STATS, "").orEmpty()
+                val updated = rename(raw, oldName, newName)
+                if (updated != raw) p.edit().putString(KEY_STATS, updated).apply()
+            }
+        } catch (t: Throwable) {
+            android.util.Log.w("SuggestFeedback", "rename failed: ${t.message}")
+        }
+    }
+
     private fun pruneObj(root: JSONObject, nowEpochDay: Long): JSONObject {
         for (key in root.keys().asSequence().toList()) {
             val e = root.optJSONObject(key) ?: continue

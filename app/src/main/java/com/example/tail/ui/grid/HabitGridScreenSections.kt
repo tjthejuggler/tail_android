@@ -2030,6 +2030,8 @@ internal fun EditModeControlBar(
     // function are both close to the JVM's 64 KB method-size limit.
     /** Rendered right after the app association list (see LinkAssociationSection). */
     linkAssociationContent: @Composable () -> Unit = {},
+    /** Rendered right after the daily-ask row: the "Missed reminder" section (see MissedReminderSection). */
+    missedReminderContent: @Composable () -> Unit = {},
     // ── Widget Trigger parameters ──────────────────────────────────────────
     /** Habits that have the "Use Widget" feature enabled. */
     widgetTriggerHabits: Set<String> = emptySet(),
@@ -3130,6 +3132,11 @@ internal fun EditModeControlBar(
                         scheduleTimes = habitScheduleTimes,
                         onSetScheduleTime = onSetHabitScheduleTime
                     )
+                    // ── Missed reminder ("not done for N days" nag) ───────
+                    // Content slot for the same method-size reason as the
+                    // link association above.
+                    Spacer(modifier = Modifier.height(6.dp))
+                    missedReminderContent()
 
                     // ── Special habit types (collapsible) ──────────────────────
                     // Meal, Weights, Chess.com, Media, Garmin, GitHub and Movie Bridge —

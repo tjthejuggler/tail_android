@@ -145,6 +145,9 @@ object HabitAsks {
         // Informational notices carry no effect — the caller removes the
         // record and cancels the system notification (dismiss-everywhere).
         if (ask.type == HabitNotification.TYPE_INFO) return true
+        if (ask.type == HabitNotification.TYPE_MISSED || ask.type == HabitNotification.TYPE_DEADLINE) {
+            return answerMissed(appContext, ask, yes)
+        }
         val settingsRepo = SettingsRepository(appContext)
         if (ask.type == HabitNotification.TYPE_MOVIE) {
             val marker = ask.id.removePrefix("movie:")
@@ -317,6 +320,73 @@ object HabitAsks {
         } catch (e: Exception) {
             Log.w(TAG, "Failed to announce increment for '${ask.habitName}': ${e.message}")
         }
+        return true
+    }
+
+    /**
+     * Answers a missed-habit or not-done-by-this-time reminder from the
+     * notification shade. "No"
+     * only dismisses it (tomorrow's check posts a fresh one). "Yes" logs
+     * the habit for today — the whole habit, or for the pill flavour the
+     * pill named in the payload, mirrored into the raw text log and the
+     * dose sidecar exactly like the in-app pill dialog.
+     */
+    private suspend fun answerMissed(
+        appContext: Context,
+        ask: HabitNotification,
+        yes: Boolean
+    ): Boolean {
+        if (!yes) return true
+        val settings = SettingsRepository(appContext).settingsFlow.first()
+        val pill = ask.payload.takeIf { it.isNotBlank() }
+        if (pill != null) {
+            val uriStr = settings.textInputFileUris[ask.habitName]
+            val entryUri = TextInputRepository.textUriOrNull(uriStr)
+            val today = LocalDate.now()
+            try {
+                TextInputRepository().appendTextEntry(entryUri, appContext, pill, null, null, ask.habitName)
+                val log = TextInputRepository().loadTextLog(entryUri, appContext, ask.habitName)
+                val catalog = com.example.tail.data.PillLogParser.DEFAULT_CATALOG +
+                    settings.pillCatalog.filterKeys {
+                        it !in com.example.tail.data.PillLogParser.LEGACY_REMOVED_CATALOG_KEYS
+                    }
+                com.example.tail.data.PillDoseRepository().backfillFromTextLog(
+                    appContext, ask.habitName, log, catalog
+                )
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to log pill '${ask.payload}' from reminder: ${e.message}", e)
+                return false
+            }
+        }
+        val uriStr = settings.fileUri
+        if (uriStr.isEmpty()) {
+            Log.w(TAG, "No habits file URI configured — cannot increment '${ask.habitName}'")
+            return true
+        }
+        // A reminder is about NOW, unlike a scheduled ask (which belongs to
+        // the day it fired): the answer always counts for today.
+        val uri = Uri.parse(uriStr)
+        if (ask.habitName in settings.maxOneHabits) {
+            val todayCount = HabitsRepository().loadDatabase(uri, appContext)
+                .get(ask.habitName)?.get(LocalDate.now().toString()) ?: 0
+            if (todayCount >= 1) return true
+        }
+        if (!incrementHabitVerified(uri, appContext, ask.habitName)) {
+            Log.e(TAG, "Missed-reminder increment for '${ask.habitName}' failed — keeping ask")
+            return false
+        }
+        HabitIncrementBus.emit(ask.habitName)
+        try {
+            HabitTimestampRepository(appContext).addTimestamp(ask.habitName, LocalDate.now())
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to record timestamp for '${ask.habitName}': ${e.message}")
+        }
+        try {
+            com.example.tail.ipc.HabitIncrementAnnouncer.announce(appContext, ask.habitName, 1)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to announce increment for '${ask.habitName}': ${e.message}")
+        }
+        Log.i(TAG, "Logged '${ask.habitName}' from missed reminder")
         return true
     }
 

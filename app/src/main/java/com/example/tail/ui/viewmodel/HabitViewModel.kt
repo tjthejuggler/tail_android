@@ -3005,6 +3005,34 @@ class HabitViewModel(
                 Log.w(TAG, "Scheduled-ask catch-up failed: ${e.message}")
             }
         }
+        // Missed-reminder catch-up: keep the daily check alarm alive and, if
+        // today's check time already passed without a run (phone off, process
+        // killed), run it now. checkAndPost is once per day, so this is safe
+        // on every ON_START.
+        viewModelScope.launch {
+            try {
+                val s = _settings.value
+                if (!com.example.tail.notify.MissedReminderNotifier.isConfigured(s)) return@launch
+                val now = System.currentTimeMillis()
+                if (com.example.tail.data.HabitSchedule.passedToday(s.missedReminderTime, now)) {
+                    com.example.tail.notify.MissedReminderNotifier.checkAndPost(context)
+                }
+                com.example.tail.notify.MissedReminderNotifier.schedule(context, s.missedReminderTime)
+            } catch (e: Exception) {
+                Log.w(TAG, "Missed-reminder catch-up failed: ${e.message}")
+            }
+        }
+        // Not-done-by-this-time reminders: each target's alarm is re-armed
+        // here and any whose time passed today without firing (phone off,
+        // process killed) runs now. fire() is once per day per target.
+        viewModelScope.launch {
+            try {
+                com.example.tail.notify.DeadlineReminderNotifier.catchUp(context)
+                com.example.tail.notify.DeadlineReminderNotifier.rescheduleAll(context, _settings.value)
+            } catch (e: Exception) {
+                Log.w(TAG, "Deadline-reminder catch-up failed: ${e.message}")
+            }
+        }
         // App-stats record catch-up: keep the daily evening alarm alive and,
         // if today's 20:30 check never fired (phone off, process killed),
         // run it now. checkAndPost is idempotent per day (near-record ids
@@ -4540,6 +4568,19 @@ class HabitViewModel(
                     } else {
                         onEntryLogged(null)
                     }
+                } else if (yes && (ask.type == HabitNotification.TYPE_MISSED ||
+                        ask.type == HabitNotification.TYPE_DEADLINE)) {
+                    // A missed / not-done-by-this-time reminder is about NOW:
+                    // "Yes" logs today. The pill flavour (pill name in the
+                    // payload) goes through the pill dialog's own save path —
+                    // text log line, one point and the dose sidecar.
+                    val pill = ask.payload.takeIf { it.isNotBlank() }
+                    if (pill != null && ask.habitName in _settings.value.pillLogHabits) {
+                        savePillLines(ask.habitName, LocalDate.now(), listOf(pill))
+                    } else {
+                        incrementHabit(ask.habitName, date = LocalDate.now())
+                    }
+                    onEntryLogged(null)
                 } else if (yes && ask.type == HabitNotification.TYPE_SCHEDULE) {
                     // The ask counts for the day its schedule FIRED (embedded
                     // in the id) — an alarm answered the morning after still
@@ -4612,6 +4653,128 @@ class HabitViewModel(
                 com.example.tail.notify.HabitAlarmReceiver.schedule(context, habitName, time)
             }
         }
+    }
+
+    /**
+     * Sets (or removes with null) the missed reminder for a habit: once the
+     * habit has not been done for N days, a reminder is posted every day
+     * until it is. Seeding [com.example.tail.data.MissedReminders.DEFAULT_DAYS]
+     * on toggle-on, then re-running today's check so the edit panel's
+     * change is reflected immediately (a due reminder appears, a switched-off
+     * one disappears).
+     */
+    fun setMissedReminderDays(habitName: String, days: Int?) {
+        viewModelScope.launch {
+            val current = _settings.value.missedReminderDays.toMutableMap()
+            if (days == null) current.remove(habitName)
+            else current[habitName] = days.coerceIn(1, 365)
+            settingsRepo.saveMissedReminderDays(current)
+            _settings.value = _settings.value.copy(missedReminderDays = current)
+            refreshMissedReminders()
+        }
+    }
+
+    /**
+     * Sets (or removes with null) the missed reminder for ONE pill of a
+     * pill-log habit — "no Creatine for 4 days" gets its own threshold,
+     * independent of the habit's other pills.
+     */
+    fun setPillMissedReminderDays(habitName: String, pill: String, days: Int?) {
+        viewModelScope.launch {
+            val habits = _settings.value.pillMissedReminderDays.toMutableMap()
+            val pills = habits[habitName].orEmpty().toMutableMap()
+            if (days == null) pills.remove(pill)
+            else pills[pill] = days.coerceIn(1, 365)
+            if (pills.isEmpty()) habits.remove(habitName) else habits[habitName] = pills
+            settingsRepo.savePillMissedReminderDays(habits)
+            _settings.value = _settings.value.copy(pillMissedReminderDays = habits)
+            refreshMissedReminders()
+        }
+    }
+
+    /**
+     * Sets (or removes with null) the not-done-by-this-time reminder of a
+     * habit: at that time each day, a reminder is posted when the habit has
+     * no entry yet today. A time that already passed today reminds right
+     * away (the habit is still unlogged), so the toggle's effect is visible.
+     */
+    fun setDeadlineTime(habitName: String, time: String?) {
+        viewModelScope.launch {
+            val current = _settings.value.deadlineTimes.toMutableMap()
+            if (time == null) current.remove(habitName) else current[habitName] = time
+            settingsRepo.saveDeadlineTimes(current)
+            _settings.value = _settings.value.copy(deadlineTimes = current)
+            syncDeadlineAlarm(com.example.tail.data.DeadlineReminders.Target(habitName), time)
+        }
+    }
+
+    /** Sets (or removes with null) the not-done-by-this-time time of ONE pill. */
+    fun setPillDeadlineTime(habitName: String, pill: String, time: String?) {
+        viewModelScope.launch {
+            val habits = _settings.value.pillDeadlineTimes.toMutableMap()
+            val pills = habits[habitName].orEmpty().toMutableMap()
+            if (time == null) pills.remove(pill) else pills[pill] = time
+            if (pills.isEmpty()) habits.remove(habitName) else habits[habitName] = pills
+            settingsRepo.savePillDeadlineTimes(habits)
+            _settings.value = _settings.value.copy(pillDeadlineTimes = habits)
+            syncDeadlineAlarm(
+                com.example.tail.data.DeadlineReminders.Target(habitName, pill), time
+            )
+        }
+    }
+
+    /** Arms / disarms one target's alarm and runs today's occurrence if due. */
+    private suspend fun syncDeadlineAlarm(
+        target: com.example.tail.data.DeadlineReminders.Target,
+        time: String?
+    ) {
+        try {
+            if (time == null) {
+                com.example.tail.notify.DeadlineReminderNotifier.cancel(context, target)
+                return
+            }
+            com.example.tail.notify.DeadlineReminderNotifier.schedule(context, target, time)
+            if (com.example.tail.data.HabitSchedule.passedToday(time, System.currentTimeMillis())) {
+                com.example.tail.notify.DeadlineReminderNotifier.fire(context, target.habit, target.pill)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Deadline reminder sync failed: ${e.message}")
+        }
+    }
+
+    /**
+     * Sets the daily "HH:mm" time all missed reminders are checked at and
+     * keeps the alarm in sync.
+     */
+    fun setMissedReminderTime(time: String) {
+        viewModelScope.launch {
+            settingsRepo.saveMissedReminderTime(time)
+            _settings.value = _settings.value.copy(missedReminderTime = time)
+            rescheduleMissedAlarm()
+        }
+    }
+
+    /** Keeps the daily missed-reminder alarm in step with the settings. */
+    private fun rescheduleMissedAlarm() {
+        val s = _settings.value
+        if (com.example.tail.notify.MissedReminderNotifier.isConfigured(s)) {
+            com.example.tail.notify.MissedReminderNotifier.schedule(context, s.missedReminderTime)
+        } else {
+            com.example.tail.notify.MissedReminderNotifier.cancel(context)
+        }
+    }
+
+    /**
+     * Re-evaluates the missed reminders right away (after a threshold edit)
+     * and re-arms the daily alarm.
+     */
+    private suspend fun refreshMissedReminders() {
+        try {
+            com.example.tail.notify.MissedReminderNotifier.checkAndPost(context, force = true)
+        } catch (e: Exception) {
+            Log.w(TAG, "Missed-reminder refresh failed: ${e.message}")
+        }
+        rescheduleMissedAlarm()
     }
 
 

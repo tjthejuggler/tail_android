@@ -31,6 +31,22 @@ class BloodTestRepository(private val context: Context) {
 
     private fun file(habitId: String): File = File(dir, "${sanitise(habitId)}.json")
 
+    /** Moves the habit's entry file to [newName] (no-op when it has none). */
+    fun renameHabit(oldName: String, newName: String) {
+        val from = file(oldName)
+        val to = file(newName)
+        if (!from.exists() || from == to) return
+        try {
+            to.delete()
+            if (!from.renameTo(to)) {
+                to.writeText(from.readText())
+                from.delete()
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to rename blood test file for '$oldName'", e)
+        }
+    }
+
     /** All entries for the habit, newest-first. */
     fun loadEntries(habitId: String): List<BloodTestEntry> {
         return try {
