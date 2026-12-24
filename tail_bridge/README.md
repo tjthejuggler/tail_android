@@ -391,7 +391,17 @@ other apps:
   push`; `git stash`, `git clean`, `git reset --hard`, `git checkout -- …`
   and `git restore` (nothing that destroys uncommitted work); `sudo`;
   recursive `rm -r`-style deletes (a single-file `rm` stays allowed); `.env`
-  reads and writes (`.env.example` allowed). Known false positive:
+  reads and writes (`.env.example` allowed); and the phone (2026-12-24):
+  `adb uninstall` in every form it can be written in (a `-s` serial, a path
+  to adb, an `ANDROID_SERIAL=` prefix, `adb shell pm uninstall`, `cmd
+  package uninstall`, and Gradle's own uninstall tasks, which run the same
+  command), `pm clear`, a recursive `rm` on the far side of `adb shell` (the
+  `rm -r` rule does not reach it), and a reboot, shutdown, wipe or factory
+  reset — a phone that restarts runs nothing until somebody unlocks it.
+  Those patterns start with `*`, so they match anywhere in a sub-command,
+  and each needs an `adb` (or Gradle) in it: `adb install -r`, `adb devices`,
+  `./gradlew installDebug` and `npm uninstall` still run (measured with a
+  shim `adb` on the PATH, in `execute` as well). Known false positive:
   `cp .env.example .env` is refused, since shell rules match every
   sub-command.
 - **A snapshot before every job** (`dev_snapshot.py`): the whole working

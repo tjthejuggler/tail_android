@@ -268,6 +268,47 @@ class RuleSetTest(unittest.TestCase):
                 self.assertIn(cmd, level)
             self.assertNotIn("rm *", level)                      # a single-file delete stays allowed
 
+    def test_the_phone_is_off_limits(self):
+        """Uninstalling an app or clearing its data deletes everything it has
+        stored — the fix an agent reaches for when installDebug fails — so
+        the job may do neither, in any of the forms it can be written in.
+        Read here as plain globs; that the real binary matches them this
+        way was measured with a shim `adb` (2026-12-24). The patterns need
+        an `adb` (or Gradle) in the command, so `npm uninstall` and prose
+        stay allowed."""
+        import fnmatch
+        phone = ("*adb*uninstall*", "*gradle*uninstall*", "*adb*shell*pm clear*",
+                 "*adb*shell*package clear*", "*adb*shell*rm -*r*", "*adb*shell*rm -*R*",
+                 "*adb*reboot*", "*adb*shutdown*", "*adb*shell*wipe*",
+                 "*adb*shell*factory*reset*", "*adb*shell*FACTORY*RESET*")
+        refused = ("adb uninstall com.x", "adb -s 1.2.3.4:5555 uninstall com.x",
+                   "ANDROID_SERIAL=1.2.3.4:5555 adb uninstall com.x",
+                   "/sdk/platform-tools/adb uninstall com.x",
+                   "adb shell pm uninstall com.x", "adb shell cmd package uninstall com.x",
+                   "adb shell pm clear com.x", 'adb shell "pm clear com.x"',
+                   "adb shell cmd package clear com.x",
+                   "adb shell rm -rf /sdcard/x", "adb shell 'cd /sdcard && rm -rf x'",
+                   "./gradlew uninstallDebug", "./gradlew :app:uninstallAll",
+                   "echo hi && adb uninstall com.x", "adb reboot", "adb reboot -p",
+                   "adb shell svc power shutdown", "adb shell wipe data",
+                   "adb shell am start -a android.intent.action.FACTORY_RESET")
+        everyday = ("./gradlew installDebug", "./gradlew :app:assembleDebug",
+                    "adb install -r app-debug.apk", "adb -s 1.2.3.4:5555 install -r app-debug.apk",
+                    "adb devices", "adb logcat -d", "adb shell dumpsys package com.x",
+                    "adb shell pm list packages", "npm uninstall left-pad",
+                    "pip uninstall requests", "echo the swipe database is kept")
+        for level in self.denied_shell():
+            for cmd in phone:
+                self.assertIn(cmd, level)
+            hit = lambda cmd: [r for r in level if fnmatch.fnmatchcase(cmd, r)]
+            for cmd in refused:
+                self.assertTrue(hit(cmd), cmd)
+            for cmd in everyday:
+                self.assertEqual(hit(cmd), [], cmd)
+            # the exception for `.env.example` must still have the last word
+            self.assertEqual([r for r in level if r.startswith("*adb*")][-1], "*adb*shell*FACTORY*RESET*")
+            self.assertEqual(level[-1], "*.env.*")
+
     def test_questions_are_denied_and_the_env_example_stays_readable(self):
         config = json.loads(runner.run_config("build"))
         for level in (config["permissions"], config["agents"]["build"]["permissions"]):

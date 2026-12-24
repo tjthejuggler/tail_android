@@ -65,6 +65,31 @@ DENY_RULES = [
     {"action": "shell", "resource": "sudo*", "effect": "deny"},
     {"action": "shell", "resource": "rm -*r*", "effect": "deny"},
     {"action": "shell", "resource": "rm -*R*", "effect": "deny"},
+    # The phone (2026-12-24). Uninstalling an app or clearing its data
+    # deletes everything it has stored — the fix an agent reaches for when
+    # `installDebug` fails on a signature or a version code — so no job may
+    # do it, in any of the forms it can be written in: any `adb` (a path, a
+    # `-s`, an `ANDROID_SERIAL=` prefix), through `adb shell`, and Gradle's
+    # own uninstall tasks, which run the same command. A pattern with a
+    # leading `*` matches anywhere in a sub-command; the `.env` rules still
+    # come last, so they keep the last word. Measured against the real
+    # binary under --auto, with a shim `adb` on the PATH (2026-12-24):
+    # every form below was refused, and `adb install -r`, `adb devices`,
+    # `./gradlew installDebug` and `npm uninstall` ran. Also refused: a
+    # recursive `rm` on the far side of `adb shell` (the rule above does not
+    # reach it), and a reboot, shutdown, wipe or factory reset — a phone
+    # that restarts runs nothing until somebody unlocks it.
+    {"action": "shell", "resource": "*adb*uninstall*", "effect": "deny"},
+    {"action": "shell", "resource": "*gradle*uninstall*", "effect": "deny"},
+    {"action": "shell", "resource": "*adb*shell*pm clear*", "effect": "deny"},
+    {"action": "shell", "resource": "*adb*shell*package clear*", "effect": "deny"},
+    {"action": "shell", "resource": "*adb*shell*rm -*r*", "effect": "deny"},
+    {"action": "shell", "resource": "*adb*shell*rm -*R*", "effect": "deny"},
+    {"action": "shell", "resource": "*adb*reboot*", "effect": "deny"},
+    {"action": "shell", "resource": "*adb*shutdown*", "effect": "deny"},
+    {"action": "shell", "resource": "*adb*shell*wipe*", "effect": "deny"},
+    {"action": "shell", "resource": "*adb*shell*factory*reset*", "effect": "deny"},
+    {"action": "shell", "resource": "*adb*shell*FACTORY*RESET*", "effect": "deny"},
     {"action": "shell", "resource": "*.env", "effect": "deny"},
     {"action": "shell", "resource": "*.env.*", "effect": "deny"},
     {"action": "shell", "resource": "*.env.example", "effect": "allow"},

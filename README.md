@@ -1,6 +1,12 @@
 # Tail — Habit Tracker Android App
 
-**Last updated:** 2026-12-24T00:53Z
+**Last updated:** 2026-12-24T01:07Z
+
+## 2026-12-24T01:07Z — Dev popup: an unattended job can no longer uninstall an app, clear its data, or restart the phone
+- **What changed.** A job's deny rules ([`DENY_RULES`](tail_bridge/dev_job_runner.py)) now cover the phone. Refused: `adb uninstall` in every form it can be written in — a `-s` serial, a path to adb, an `ANDROID_SERIAL=` prefix, `adb shell pm uninstall`, `cmd package uninstall`, and Gradle's own uninstall tasks (`./gradlew uninstallDebug`), which run the same command; `pm clear`; a recursive `rm` on the far side of `adb shell` (the `rm -r` rule did not reach it); and a reboot, shutdown, wipe or factory reset, because a phone that restarts runs nothing until somebody unlocks it. The job's prompt says so in one line.
+- **Why.** Uninstalling an app or clearing its data deletes everything it has stored, and it is exactly the fix an agent reaches for when `installDebug` fails on a signature or a version code. Uncommitted work on the laptop was already protected; the phone's data was not.
+- **How the patterns are written.** Each starts with `*`, so it matches anywhere in a sub-command, and each needs an `adb` (or Gradle) in the command — `npm uninstall` and an ordinary sentence stay allowed. The `.env` rules still come last and keep the last word. [`test_dev_job_runner.py`](tail_bridge/test_dev_job_runner.py) reads them as plain globs against 19 refused and 11 everyday forms.
+- **Verified against the real binary** (`opencode run --auto`, with a shim `adb` / `npm` / `gradlew` on the PATH that only logs, so nothing could reach a device): 25 forms refused with "Permission denied: shell" and none reached the shim — uninstall, clear, recursive delete, Gradle's tasks, reboot, shutdown, wipe, factory reset, several syntaxes of each, compounds included; inside `execute` too. 11 everyday commands ran, among them `adb install -r`, `adb devices`, `./gradlew installDebug` and `npm uninstall left-pad`. Bridge suite 194 tests green; the laptop bridge was restarted and loaded the rules.
 
 ## 2026-12-24T00:53Z — Pill reminder settings move to pop-ups; in-app reminder card re-laid out
 - **Pill reminders are pop-ups now.** For pill-log habits the edit panel no longer lists every pill inline for "Missed reminder" and "Remind by a time". Each shows one row ("Pills watched: 3 ▸" / "Pills with a time: 2 ▸") that opens a dialog (`PillReminderDialog`) with the catalog, chosen pills on top, each with its switch and gap or time.

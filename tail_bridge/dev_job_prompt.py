@@ -63,8 +63,9 @@ your final message, on a phone.
   approves them there, and only that approval commits and pushes.
 - Some commands are denied to unattended jobs (committing and pushing,
   anything that could discard uncommitted work, `sudo`, reading `.env`
-  files). When one is refused, do not work around it — finish what you can
-  and report it under "Needs attention".
+  files, and on the phone: uninstalling an app, clearing its data, or
+  deleting files on it recursively). When one is refused, do not work around
+  it — finish what you can and report it under "Needs attention".
 - Check your own work before you finish: compile, run the tests that cover
   what you touched, and re-read your diff.
 - Do the "Definition of done" steps at the end. They are not optional.
