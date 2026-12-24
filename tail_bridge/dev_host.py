@@ -20,7 +20,9 @@ registry, e.g. ``origin/main``), and this module does what that takes:
 - When an approval is landed ([land]) the agent only commits, and the bridge
   pushes: by then the remote may have moved (the laptop pushes too), so the
   commit is first put on top of the newer commits. Where that does not go
-  cleanly, it is pushed to a branch of its own rather than left behind.
+  cleanly, it is pushed to a branch of its own rather than left behind —
+  but only once the clone is back where the commit was made, and never
+  while the checkout is not clean after the commit.
 - Which is why a job whose changes would be put back onto a clone that has
   moved on since cannot be reverted from the phone ([base_moved]): the
   newer commits would be undone with them.
@@ -78,13 +80,13 @@ def _exec(cmd: List[str], timeout: float) -> Tuple[int, str]:
         return 127, f"{cmd[0]} is not installed on this machine"
     except subprocess.TimeoutExpired:
         return 124, f"{' '.join(cmd[:3])} did not finish in {int(timeout)}s"
-    return proc.returncode, " ".join(((proc.stderr or "") + (proc.stdout or "")).split())
+    return proc.returncode, (proc.stderr or "") + (proc.stdout or "")    # as it was said, lines and all
 
 
 def _try(repo: Path, *args: str, timeout: float = GIT_TIMEOUT_SEC) -> Tuple[bool, str]:
-    """Whether git took [args] in [repo], and what it said."""
+    """Whether git took [args] in [repo], and the end of what it said."""
     code, said = _exec(["git", "-C", str(repo), *args], timeout)
-    return code == 0, said[-300:]
+    return code == 0, " ".join(said.split())[-300:]
 
 
 def _git(repo: Path, *args: str, timeout: float = GIT_TIMEOUT_SEC) -> str:
@@ -128,6 +130,9 @@ def follow(repo: Path, ref: str) -> Optional[str]:
     """
     remote, branch = _split(ref)
     if not _clean(repo):
+        # said once per job: a clone that is not brought forward looks like one
+        # that is current, and only this line tells the two apart
+        log.info("%s keeps its uncommitted work: the checkout is not moved forward to %s", repo.name, ref)
         return None
     before = _git(repo, "rev-parse", "--short", "HEAD").strip()
     _git(repo, "fetch", "--quiet", remote, branch)
@@ -200,21 +205,46 @@ def land(repo: Path, ref: str, job_id: str) -> dict:
     branch of their own (``tail-dev/<job>``) instead, where nothing is lost
     and a person can merge them; the clone is then put back on its branch.
 
+    Two things are not taken on trust. The undo: the commit goes to the
+    branch of its own only once the clone is found back on it, with no
+    rebase stopped in it — a rebase killed on the way (a lock left behind,
+    the bridge restarted) leaves HEAD elsewhere, and pushing that would
+    push the wrong thing. And the checkout: nothing is pushed while tracked
+    files are still changed or staged, which is what a partial commit leaves
+    (``git commit <path>`` is on the agent's list); a rebase would refuse
+    the index, and half the approved work would count as approved.
+
     Returns ``{"rebased", "side", "behind", "error"}``: ``side`` is the
     branch when the work went to one, and ``error`` is why nothing reached
-    the remote — either way, in git's words. Raises [HostError] only when
-    the remote itself could not be read.
+    the remote — either way, in git's words. With an error, ``stuck`` says
+    the clone was left mid-rebase and needs a person; without one,
+    ``left_behind`` is git's word when the clone could not be put back after
+    the push to the branch of its own. Raises [HostError] only when git
+    itself could not be asked before anything was pushed.
     """
     remote, branch = _split(ref)
     out = {"rebased": False, "side": None, "behind": 0, "error": None}
+    made = _git(repo, "rev-parse", "HEAD").strip()          # the commit as the agent made it
     _git(repo, "fetch", "--quiet", remote, branch)
     out["behind"] = _count(repo, f"HEAD..{ref}")
+    open_ = _git(repo, "status", "--porcelain", "--untracked-files=no").strip()
+    if open_:
+        out["error"] = (f"the checkout is not clean after the commit ({_named(open_)}), so part of the approved "
+                        "work may still be waiting there; nothing was pushed")
+        return out
     if out["behind"]:
         ok, said = _try(repo, "rebase", ref, timeout=REBASE_TIMEOUT_SEC)
         if ok:
             out["rebased"] = True
         else:
-            _try(repo, "rebase", "--abort")               # back to where it was, conflict markers and all gone
+            _, undo = _try(repo, "rebase", "--abort")      # back to where it was: conflict markers and all gone
+            if _git(repo, "rev-parse", "HEAD").strip() != made or _stopped_rebase(repo):
+                out["stuck"] = True
+                out["error"] = (f"the remote has moved and the commit does not go on top of it ({said}); the "
+                                f"rebase was stopped and the checkout could not be put back "
+                                f"({undo or 'git said nothing'}). Nothing was pushed: the commit {made[:7]} is "
+                                f"still on the clone's branch. On this machine, in {repo}: `git rebase --abort`")
+                return out
             out["side"] = f"{SIDE_BRANCH}/{job_id}"
             return _aside(repo, remote, branch, out, said)
     ok, said = _try(repo, "push", remote, f"HEAD:refs/heads/{branch}")
@@ -223,20 +253,46 @@ def land(repo: Path, ref: str, job_id: str) -> dict:
     return out
 
 
+def _named(status: str) -> str:
+    """The paths of a `git status --porcelain`, the first few."""
+    paths = [line[3:] for line in status.splitlines()]
+    more = f" and {len(paths) - 3} more" if len(paths) > 3 else ""
+    return ", ".join(paths[:3]) + more
+
+
+def _stopped_rebase(repo: Path) -> bool:
+    """Whether a rebase was stopped in [repo] and never finished nor undone."""
+    for name in ("rebase-merge", "rebase-apply"):
+        path = Path(_git(repo, "rev-parse", "--git-path", name).strip())
+        if (path if path.is_absolute() else repo / path).exists():
+            return True
+    return False
+
+
 def _aside(repo: Path, remote: str, branch: str, out: dict, conflict: str) -> dict:
     """The commits did not go on top of the remote's: onto their own branch,
-    and the clone back on its branch."""
+    and the clone back on its branch. Raises only before the push — after it
+    the commit is on the remote, and whatever git then says is kept in
+    ``left_behind`` rather than thrown."""
     side = out["side"]
     ok, said = _try(repo, "push", remote, f"HEAD:refs/heads/{side}")
     if not ok:
         out.update(side=None, error=f"the remote has moved and the commit does not go on top of it "
                                     f"({conflict}); the push to the branch {side} was refused too: {said}")
         return out
-    if not _git(repo, "status", "--porcelain", "--untracked-files=no").strip():
-        _git(repo, "reset", "--hard", "--quiet", f"{remote}/{branch}")
+    clean, said = _try(repo, "status", "--porcelain", "--untracked-files=no")
+    if clean and not said.strip():
+        code, said = _exec(["git", "-C", str(repo), "reset", "--hard", "--quiet", f"{remote}/{branch}"],
+                           GIT_TIMEOUT_SEC)
+        if code == 0:
+            return out
+        why = " ".join(said.split("\n\n")[0].split())     # git's complaint, whole — not the advice printed after it
+        log.warning("%s could not be put back on %s/%s after its approval went to %s: %s",
+                    repo, remote, branch, side, why)
     else:
+        why = f"it still has uncommitted changes ({said.strip()[-160:]})"
         log.warning("%s still holds uncommitted changes after the approval: left on the commit", repo)
-        out["left_behind"] = True
+    out["left_behind"] = why[-200:]
     return out
 
 

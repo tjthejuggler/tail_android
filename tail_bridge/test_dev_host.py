@@ -74,6 +74,10 @@ class RepoBase(unittest.TestCase):
     def on_remote(self, ref):
         return git(self.remote, "rev-parse", ref)
 
+    def on_remote_or_none(self, ref):
+        """The remote's [ref], or '' when it has none."""
+        return git(self.remote, "rev-parse", "--verify", "--quiet", ref, check=False)
+
     def clean(self):
         return git(self.repo, "status", "--porcelain") == ""
 
@@ -105,6 +109,17 @@ class FollowTest(RepoBase):
         self.assertEqual(git(self.repo, "rev-parse", "HEAD"), before)
         self.assertEqual((self.repo / "fix.txt").read_text(), "a job's work\n")
         self.assertFalse((self.repo / "new.txt").exists())
+
+    def test_why_the_clone_stays_behind_is_logged(self):
+        """A clone that was not brought forward looks current from the
+        outside; this line is what tells the two apart."""
+        (self.repo / "fix.txt").write_text("a job's work\n")
+        self.pushed("new.txt", "from the laptop\n")
+        with self.assertLogs("dev_host", level="INFO") as logs:
+            self.assertIsNone(dev_host.follow(self.repo, TRACK))
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("keeps its uncommitted work", logs.output[0])
+        self.assertIn(f"not moved forward to {TRACK}", logs.output[0])
 
     def test_a_diverged_clone_keeps_its_commit(self):
         """A commit that never reached the remote is never thrown away."""
@@ -297,6 +312,74 @@ class LandTest(RepoBase):
         out = dev_host.land(self.repo, TRACK.replace("main", "release/next"), "j1")
         self.assertEqual((out["error"], out["side"]), (None, None))
         self.assertEqual(self.on_remote("release/next"), mine)
+
+    def test_a_partial_commit_pushes_nothing(self):
+        """`git commit <path>` is on the agent's list. With approved work
+        still staged nothing is pushed — onto a moved remote the rebase would
+        refuse the index — and the clone is left as it is, for Approve again."""
+        for name in ("one.txt", "two.txt"):
+            (self.repo / name).write_text(name + "\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-q", "-m", "local: half",
+            "--", "one.txt")
+        made, base = git(self.repo, "rev-parse", "HEAD"), git(self.repo, "rev-parse", "HEAD^")
+
+        out = dev_host.land(self.repo, TRACK, "j1")             # the remote where it was
+        self.assertEqual((out["error"] is None, out["side"], out["rebased"]), (False, None, False))
+        self.assertIn("the checkout is not clean after the commit (two.txt)", out["error"])
+        self.assertIn("nothing was pushed", out["error"])
+        self.assertEqual(self.on_remote("main"), base)
+
+        theirs = self.pushed("new.txt", "from the laptop\n")
+        out = dev_host.land(self.repo, TRACK, "j1")             # and with the remote ahead
+        self.assertIn("not clean after the commit", out["error"])
+        self.assertEqual(self.on_remote("main"), theirs)
+        self.assertEqual(self.on_remote_or_none("tail-dev/j1"), "")
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), made)    # nothing reset, nothing rebased
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "A  two.txt")
+
+    def test_a_stopped_rebase_that_cannot_be_undone_pushes_nothing(self):
+        """The abort is checked, not trusted. With the clone not back where
+        the commit was made, nothing goes to a branch of its own (that would
+        be the upstream's tip, not the work) and nothing is reset: the commit
+        stays on the clone's branch and the error says what a person must do."""
+        mine = self.local("same.txt", "the job's version\n")
+        theirs = self.pushed("same.txt", "the laptop's version\n")
+        real = dev_host._try
+
+        def no_abort(repo, *args, timeout=dev_host.GIT_TIMEOUT_SEC):
+            if args[:2] == ("rebase", "--abort"):             # a lock the killed rebase left behind
+                return False, "fatal: Unable to create '.git/index.lock': File exists"
+            return real(repo, *args, timeout=timeout)
+
+        with mock.patch.object(dev_host, "_try", no_abort):
+            out = dev_host.land(self.repo, TRACK, "j1")
+        self.assertEqual((out["side"], out["stuck"]), (None, True))
+        self.assertIn("the commit does not go on top of it", out["error"])
+        self.assertIn("could not be put back (fatal: Unable to create '.git/index.lock': File exists)", out["error"])
+        self.assertIn(f"Nothing was pushed: the commit {mine[:7]} is still on the clone's branch", out["error"])
+        self.assertIn("`git rebase --abort`", out["error"])
+        # the remote: the laptop's commit as it was, and no branch of its own
+        self.assertEqual(self.on_remote("main"), theirs)
+        self.assertEqual(self.on_remote_or_none("tail-dev/j1"), "")
+        # the clone: stopped mid-rebase, HEAD on the upstream's tip, the commit on its branch
+        self.assertTrue(dev_host._stopped_rebase(self.repo))
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), theirs)
+        self.assertEqual(git(self.repo, "rev-parse", "main"), mine)
+
+    def test_a_clone_that_cannot_be_put_back_after_the_side_push_says_so(self):
+        """The commit is on the remote's branch of its own; the reset that
+        follows needs the index, and a lock some killed git left stops it.
+        Nothing is thrown away and nothing raises: the answer keeps git's word."""
+        mine = self.local("same.txt", "the job's version\n")
+        self.pushed("same.txt", "the laptop's version\n")
+        (self.repo / ".git" / "index.lock").write_text("")     # the rebase cannot start, nor the abort, nor the reset
+        out = dev_host.land(self.repo, TRACK, "j1")
+        self.assertEqual((out["error"], out["side"]), (None, "tail-dev/j1"))
+        self.assertEqual(self.on_remote("tail-dev/j1"), mine)
+        self.assertIn("index.lock", out["left_behind"])
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), mine)
+        self.assertTrue((self.repo / ".git" / "index.lock").exists())
 
 
 if __name__ == "__main__":

@@ -506,7 +506,8 @@ other apps:
   - *Before a job* the clone is moved forward to that branch — `fetch` and
     `merge --ff-only`, and only when nothing is uncommitted there: a job's
     work waiting for its approval stays, and a commit that was never pushed
-    stays. Then the phone is attached to the server's adb
+    stays — the log says which, once per job. Then the phone is attached to
+    the server's adb
     (`DEV_ADB_TARGET`), over Tailscale — so to the agent it is the same
     phone on the same adb as on a laptop, and a definition of done needs
     no word about where the job runs. Nothing in this step can keep a job
@@ -520,9 +521,15 @@ other apps:
     there, not a block. A rebase that does not go through cleanly is
     aborted and the commit is pushed to a branch of its own,
     `tail-dev/<job id>` — nothing is lost, a person merges it by hand — and
-    the clone is put back on its branch. Either way the job's reply is
+    the clone is put back on its branch. Two things are checked there rather
+    than trusted. Nothing is pushed while tracked files are still changed or
+    staged after the commit — a partial commit, `git commit <path>` being on
+    the agent's list; Approve again commits the rest. And the commit goes to
+    the branch of its own only once the clone is found back on it, with no
+    rebase stopped inside: otherwise nothing is pushed, and the reply says
+    the clone needs a person. Either way the job's reply is
     git's wording, never the agent's, and a push that did not land leaves
-    the job unapproved with git's reason; Approve again only pushes.
+    the job unapproved with git's reason; Approve again then only pushes.
   - *Delete with a revert* is refused on such a clone when it has moved
     forward since the job ran: writing the snapshot's files back would undo
     the newer commits with the job's work.

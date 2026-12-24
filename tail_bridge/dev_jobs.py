@@ -493,7 +493,7 @@ class DevJobs:
                      "pushed": None, "branch": before.get("branch"), "upstream": before.get("upstream"),
                      "unreadable": str(exc)}
         if project.track and not after.get("unreadable"):
-            after = self._land(job, project, after, plan)
+            after = self._land(job, project, after, plan, before)
         self.store.update(job["id"], commit=after)
         failed, sha, made = outcome.get("error") or None, after["sha"], after["new_commits"]
         if after.get("unreadable"):
@@ -510,8 +510,8 @@ class DevJobs:
         if after["pushed"] is False:                     # not on the remote, whatever the agent said
             what = f"committed {sha}, but" if made else "nothing new to commit, and"
             if after.get("landing_error"):               # the bridge's own push, on a clone that follows a branch
-                return {**outcome, "error": f"{what} the push did not land: {after['landing_error']} "
-                                            "— Approve again to push it"}
+                again = "" if after.get("stuck") else " — Approve again to push it"
+                return {**outcome, "error": f"{what} the push did not land: {after['landing_error']}{again}"}
             if failed:
                 return {**outcome, "error": f"{what} the push did not land: {failed}"}
             return {**outcome, "error": (f"{what} the push did not land: the remote does not have it — "
@@ -527,11 +527,16 @@ class DevJobs:
             # agent's part was the commit alone, and the commit may even have a
             # new sha since the agent saw it
             reply = _landed(after)
+        if after.get("left_behind"):
+            reply += (f" The checkout that ran it could not be put back ({after['left_behind'][:160]}) — look at "
+                      "it on that machine; the commit is on the branch.")
+        if after.get("tip_unread"):
+            reply += f" (Its sha as it landed could not be read: {after['tip_unread'][:120]})"
         if failed:
             reply += f" (The run itself ended early: {failed[:160]})"
         return {"session": outcome.get("session"), "reply": reply, "error": None}
 
-    def _land(self, job: dict, project: Project, after: dict, plan: dict) -> dict:
+    def _land(self, job: dict, project: Project, after: dict, plan: dict, before: dict) -> dict:
         """The push of an approval on a checkout that follows a branch of its
         remote (dev_host.land), and git's answer afterwards. The agent only
         committed; whether the commit is on the remote is the bridge's to
@@ -543,21 +548,29 @@ class DevJobs:
             return after
         try:
             landing = self._lander(project.directory, project.track, job["id"])
-            place = dev_approve.where(project.directory)
-        except dev_host.HostError as exc:
-            return {**after, "pushed": False, "landing_error": f"the remote could not be reached: {exc}"}
+        except dev_host.HostError as exc:             # git failed before anything was pushed
+            return {**after, "pushed": False, "landing_error": f"git did not answer: {exc}"}
         if landing.get("error"):
-            return {**after, "pushed": False, "landing_error": landing["error"]}
+            # ``stuck``: the clone was left mid-rebase, which Approve again cannot undo
+            return {**after, "pushed": False, "landing_error": landing["error"],
+                    "stuck": bool(landing.get("stuck"))}
         if landing.get("side"):
-            # HEAD is the remote's branch again; the commit named is the one on
-            # the branch of its own, as it was made
+            # the commit named is the one on the branch of its own, as it was
+            # made; the clone is back on the remote's branch unless ``left_behind``
             remote = project.track.partition("/")[0]
             return {**after, "pushed": True, "rebased": False, "side": landing["side"],
-                    "behind": landing.get("behind") or 0,
+                    "behind": landing.get("behind") or 0, "left_behind": landing.get("left_behind"),
                     "branch": landing["side"], "upstream": f"{remote}/{landing['side']}"}
-        return {**after, **dev_approve.tip(project.directory), "pushed": True,
-                "branch": place["branch"], "upstream": place["upstream"],
-                "rebased": bool(landing.get("rebased"))}
+        try:
+            place, tip = dev_approve.where(project.directory), dev_approve.tip(project.directory)
+            unreadable = None
+        except dev_approve.GitError as exc:
+            # the push went through — `landing` would say otherwise — and only the
+            # reading after it failed; that must not make a landed approval a failed job
+            log.warning("after landing the approval of %s, git could not be read: %s", job["id"], exc)
+            place, tip, unreadable = before, {}, str(exc)
+        return {**after, **tip, "pushed": True, "branch": place["branch"], "upstream": place["upstream"],
+                "rebased": bool(landing.get("rebased")), "tip_unread": unreadable}
 
     # ── deleting ───────────────────────────────────────────────────────────
     # A finished job's record can be deleted from the phone, together with

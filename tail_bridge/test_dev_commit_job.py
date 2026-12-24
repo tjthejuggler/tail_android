@@ -32,7 +32,10 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
+import dev_approve
+import dev_host
 import dev_job_prompt as prompt
 import dev_job_runner
 import dev_jobs
@@ -102,6 +105,17 @@ class Agent:
 
     def push_then_fail(self):
         return {**self.commit_and_push(), "error": "opencode exited with code 1: boom"}
+
+    def partial_commit(self):
+        """`git commit <path>`: half of what was staged, the rest left staged."""
+        self._git("commit", "-q", "-m", "phone: half of it", "--", "fix.txt")
+        return {"session": "ses_commit", "reply": "Committed; not pushed.", "error": None}
+
+    def commit_and_leave_a_lock(self):
+        """A commit, then what a killed git leaves behind."""
+        self.commit_only()
+        (self.repo / ".git" / "index.lock").write_text("")
+        return {"session": "ses_commit", "reply": "Committed; not pushed.", "error": None}
 
 
 class ApproveBase(unittest.TestCase):
@@ -566,6 +580,109 @@ class TrackedApproveTest(TrackedBase):
         # nothing reached the remote, and nothing is tried again until the user asks
         self.assertEqual(git(self.remote, "rev-parse", "main"), self.head())
 
+    def test_a_partial_commit_pushes_nothing_until_the_rest_is_committed(self):
+        """`git commit <path>` is on the agent's list. Half a commit is not
+        landed — on a moved remote the rebase would refuse the staged rest —
+        and the work does not count as approved with part of it still waiting."""
+        job = self._job()
+        (self.repo / "fix2.txt").write_text("the other half")     # a second approved file, changed since the snapshot
+        self.agent.behaviour = "partial-commit"
+        final = self._approve_and_wait(job["id"])
+        self.assertEqual(final["state"], FAILED)
+        self.assertIn("the push did not land: the checkout is not clean after the commit (fix2.txt)", final["error"])
+        self.assertIn("nothing was pushed — Approve again to push it", final["error"])
+        self.assertNotIn("approved", self.jobs.status(job["id"]))
+        made = self.head()                                          # the half that was committed
+        self.assertEqual(final["commit"]["sha"], made[:7])
+        self.assertEqual(git(self.remote, "rev-parse", "main"), git(self.repo, "rev-parse", f"{made}^"))
+        self.assertEqual(git(self.remote, "rev-parse", "--verify", "--quiet", f"tail-dev/{final['id']}", check=False), "")
+
+        theirs = self.laptop_pushes("new.txt", "from the laptop\n")
+        self.agent.behaviour = "commit-only"
+        again = self._approve_and_wait(job["id"])                  # Approve again: the rest is committed, all of it landed
+        self.assertEqual((again["state"], again["error"]), (DONE, None))
+        landed = git(self.remote, "rev-parse", "main")
+        self.assertEqual(git(self.remote, "rev-parse", "main~2"), theirs)   # both on top of the laptop's commit
+        self.assertEqual(git(self.remote, "show", "main:fix.txt"), "fixed: [BUG] The watch icon should be black and white")
+        self.assertEqual(git(self.remote, "show", "main:fix2.txt"), "the other half")
+        self.assertEqual((self.head(), self.clean()), (landed, True))
+        self.assertEqual(len(self.commit_runs()), 2)
+        self.assertEqual(self.jobs.status(job["id"])["approved"]["job"], again["id"])
+
+    def test_a_clone_left_mid_rebase_is_for_a_person_not_for_approve_again(self):
+        """When the rebase was stopped and could not be undone, nothing is
+        pushed — neither to the branch nor to a branch of its own — and the
+        reply does not send the user round Approve again, which cannot help."""
+        job = self._job()
+        self.agent.behaviour = "commit-only"
+        theirs = self.laptop_pushes("fix.txt", "the laptop's fix\n")
+        self.addCleanup(git, self.repo, "rebase", "--abort", check=False)
+        real = dev_host._try
+
+        def no_abort(repo, *args, timeout=dev_host.GIT_TIMEOUT_SEC):
+            if args[:2] == ("rebase", "--abort"):                  # a lock the stopped rebase left behind
+                return False, "fatal: Unable to create '.git/index.lock': File exists"
+            return real(repo, *args, timeout=timeout)
+
+        with mock.patch.object(dev_host, "_try", no_abort):
+            final = self._approve_and_wait(job["id"])
+        self.assertEqual(final["state"], FAILED)
+        self.assertIn("the push did not land: the remote has moved and the commit does not go on top of it", final["error"])
+        self.assertIn("could not be put back (fatal: Unable to create '.git/index.lock': File exists)", final["error"])
+        self.assertNotIn("Approve again", final["error"])
+        self.assertNotIn("approved", self.jobs.status(job["id"]))
+        self.assertEqual(git(self.remote, "rev-parse", "main"), theirs)
+        self.assertEqual(git(self.remote, "rev-parse", "--verify", "--quiet", f"tail-dev/{final['id']}", check=False), "")
+        made = git(self.repo, "rev-parse", "main")                # the commit is still on the clone's branch
+        self.assertEqual(git(self.repo, "rev-parse", "--short", made), final["commit"]["sha"])
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), theirs)    # stopped on the upstream's tip
+
+    def test_when_the_clone_cannot_be_put_back_the_reply_says_so(self):
+        """The commit is safe on the remote's branch of its own, so the job is
+        done and the work approved — and the reply says that the clone still
+        has it, with git's word, instead of raising after the push."""
+        job = self._job()
+        self.laptop_pushes("fix.txt", "the laptop's fix\n")
+        self.agent.behaviour = "commit-and-leave-a-lock"
+        final = self._approve_and_wait(job["id"])
+        side = f"tail-dev/{final['id']}"
+        self.assertEqual((final["state"], final["error"]), (DONE, None))
+        self.assertEqual((final["commit"]["side"], final["commit"]["pushed"]), (side, True))
+        self.assertEqual(git(self.remote, "rev-parse", side), self.head())   # on the remote, and still the clone's HEAD
+        self.assertEqual(self.jobs.status(job["id"])["approved"]["job"], final["id"])
+        self.assertIn(f"pushed to the branch {side} instead. Nothing is lost: merge that branch by hand.",
+                      final["reply"])
+        self.assertIn("The checkout that ran it could not be put back (fatal: Unable to create ", final["reply"])
+        self.assertIn("index.lock", final["reply"])                     # git's own complaint, not the advice after it
+        self.assertIn(" — look at it on that machine; the commit is on the branch.", final["reply"])
+
+    def test_a_git_that_cannot_be_read_after_the_push_does_not_fail_the_job(self):
+        """The push went through and then git could not be read: the commit is
+        on the remote, so the job is done and the work approved — not failed
+        with nothing recorded, leaving the user to Approve again for a
+        "nothing left" answer."""
+        job = self._job()
+        self.agent.behaviour = "commit-only"
+        real = dev_jobs.dev_approve.where
+
+        def where_until_landed(repo):
+            # `where` is read all through an approval; only the read made after
+            # the push — the one in the landing step — fails
+            if sys._getframe(1).f_code.co_name == "_land":
+                raise dev_approve.GitError("git rev-parse did not finish in 90s")
+            return real(repo)
+
+        with mock.patch.object(dev_jobs.dev_approve, "where", where_until_landed), \
+                mock.patch.object(dev_jobs.dev_approve, "tip",
+                                  side_effect=dev_approve.GitError("git log did not finish in 90s")):
+            final = self._approve_and_wait(job["id"])
+        self.assertEqual((final["state"], final["error"]), (DONE, None))
+        commit = final["commit"]
+        self.assertEqual((commit["pushed"], commit["upstream"], commit["branch"]), (True, TRACK, "main"))
+        self.assertEqual(git(self.remote, "rev-parse", "main"), self.head())
+        self.assertEqual(self.jobs.status(job["id"])["approved"]["job"], final["id"])
+        self.assertIn(f"Committed {self.short_head()}: phone: fix it. pushed to {TRACK}.", final["reply"])
+        self.assertIn("could not be read: git rev-parse did not finish in 90s", final["reply"])
 
 class TrackedDeleteTest(TrackedBase):
     def test_changes_are_not_put_back_onto_a_clone_that_has_moved_on(self):
