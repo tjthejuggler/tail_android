@@ -2,6 +2,7 @@ package com.example.tail.ui.timer
 
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 /**
  * Pure, JVM-testable logic for the per-habit "Habit Timer" type — the
@@ -36,6 +37,20 @@ fun countdownSecondsOf(hours: String?, minutes: String?, seconds: String?): Int?
     val s = field(seconds, 59) ?: return null
     return (h * 3600 + m * 60 + s).takeIf { it > 0 }
 }
+
+/**
+ * Exact length of the built-in countdown alert (`res/raw/skibidi_alert.mp3`),
+ * measured with ffprobe. 1 minute of timer = this much of the MP3.
+ */
+const val COUNTDOWN_ALERT_CLIP_MILLIS: Double = 1664.059
+
+/**
+ * How much of an MP3 plays from its start at the end of a countdown of
+ * [lengthSeconds]: directly proportional — a 1-minute timer plays exactly the
+ * length of the built-in alert, 10 minutes ten times that, 30 seconds half.
+ */
+fun countdownMp3PlayMillis(lengthSeconds: Int): Long =
+    (lengthSeconds / 60.0 * COUNTDOWN_ALERT_CLIP_MILLIS).roundToLong()
 
 /** The three clock fields of a length in seconds, for filling the inputs. */
 data class CountdownClockFields(val hours: Int, val minutes: Int, val seconds: Int)

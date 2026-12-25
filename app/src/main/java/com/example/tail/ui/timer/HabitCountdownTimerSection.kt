@@ -17,28 +17,38 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.tail.data.CountdownEndAlert
 
 /**
  * Everything the edit bar needs for the "Habit Timer" type, bundled so the
  * control bar takes ONE parameter for it instead of four — [EditModeControlBar]
  * and its host sit right under the JVM's 64 KB method limit.
  * @param seconds The remembered length per habit, in seconds.
+ * @param alerts The end alert per habit: a [CountdownEndAlert] name; no entry = default alert.
+ * @param mp3Uris The custom MP3 per habit (content URI); no entry = bundled default MP3.
  */
 class HabitCountdownBinding(
     val enabledHabits: Set<String> = emptySet(),
     val seconds: Map<String, Int> = emptyMap(),
     val onToggle: (String) -> Unit = {},
-    val onSetLength: (String, Int) -> Unit = { _, _ -> }
+    val onSetLength: (String, Int) -> Unit = { _, _ -> },
+    val alerts: Map<String, String> = emptyMap(),
+    val mp3Uris: Map<String, String> = emptyMap(),
+    val onSetAlert: (String, CountdownEndAlert) -> Unit = { _, _ -> },
+    val onPickMp3: (String, String?) -> Unit = { _, _ -> }
 )
 
 /**
  * Per-habit toggle for the "Habit Timer" type (a COUNTDOWN) plus, while it is
  * on, the remembered timer length as three inputs — hours, minutes, seconds
- * ([CountdownLengthFields]). Built in the same style as the Habit Stopwatch
- * section (`ui/grid/HabitStopwatchToggleSection`), which it sits right below
- * in the edit-mode habit panel.
+ * ([CountdownLengthFields]) — and what plays at the end
+ * ([CountdownAlertOptions]: built-in alert, none, or a length-scaled MP3).
+ * Built in the same style as the Habit Stopwatch section
+ * (`ui/grid/HabitStopwatchToggleSection`), which it sits right below in the
+ * edit-mode habit panel.
  *
  * ON: tapping the habit in the grid starts a floating bubble that counts
  * DOWN to a wall-clock end and records the FULL length at zero; stopping it
@@ -58,16 +68,24 @@ class HabitCountdownBinding(
  *
  * @param timerEnabled Whether the habit has the Habit Timer type on.
  * @param lengthSeconds The remembered length in seconds, or null when none was set yet.
+ * @param alert The habit's end alert (already defaulted).
+ * @param mp3Uri The habit's custom MP3 (content URI), or null for the bundled default.
  * @param onToggleHabitCountdown Called with the habit name when the switch flips.
  * @param onSetCountdownLength Called with (habit name, seconds) for a new length.
+ * @param onSetAlert Called with (habit name, alert) for a new end alert.
+ * @param onPickMp3 Called with (habit name, URI or null = bundled default) for the custom MP3.
  */
 @Composable
 internal fun HabitCountdownTimerSection(
     habitName: String,
     timerEnabled: Boolean,
     lengthSeconds: Int?,
+    alert: CountdownEndAlert,
+    mp3Uri: String?,
     onToggleHabitCountdown: (String) -> Unit,
-    onSetCountdownLength: (String, Int) -> Unit
+    onSetCountdownLength: (String, Int) -> Unit,
+    onSetAlert: (String, CountdownEndAlert) -> Unit,
+    onPickMp3: (String, String?) -> Unit
 ) {
     Spacer(modifier = Modifier.height(6.dp))
     Row(
@@ -132,6 +150,14 @@ internal fun HabitCountdownTimerSection(
             onHoursChange = { apply(it, minutes, seconds) },
             onMinutesChange = { apply(hours, it, seconds) },
             onSecondsChange = { apply(hours, minutes, it) }
+        )
+        CountdownAlertOptions(
+            habitName = habitName,
+            lengthSeconds = lengthSeconds,
+            alert = alert,
+            mp3Uri = mp3Uri,
+            onSetAlert = onSetAlert,
+            onPickMp3 = onPickMp3
         )
     }
 }

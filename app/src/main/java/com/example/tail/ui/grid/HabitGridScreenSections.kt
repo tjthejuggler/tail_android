@@ -151,6 +151,7 @@ import com.example.tail.data.ACTIVITY_ID_PREFIX
 import com.example.tail.data.AiIcon
 import com.example.tail.data.AiIconRepository
 import com.example.tail.data.AppIconInfo
+import com.example.tail.data.CountdownEndAlert
 import com.example.tail.data.AppIconRepository
 import com.example.tail.data.movie.BridgeMovie
 import com.example.tail.data.chess.ChessComType
@@ -2773,7 +2774,11 @@ internal fun EditModeControlBar(
                             timerEnabled = selectedHabitName in habitCountdown.enabledHabits,
                             lengthSeconds = habitCountdown.seconds[selectedHabitName],
                             onToggleHabitCountdown = habitCountdown.onToggle,
-                            onSetCountdownLength = habitCountdown.onSetLength
+                            onSetCountdownLength = habitCountdown.onSetLength,
+                            alert = CountdownEndAlert.fromName(habitCountdown.alerts[selectedHabitName]),
+                            mp3Uri = habitCountdown.mp3Uris[selectedHabitName],
+                            onSetAlert = habitCountdown.onSetAlert,
+                            onPickMp3 = habitCountdown.onPickMp3
                         )
                     }
 

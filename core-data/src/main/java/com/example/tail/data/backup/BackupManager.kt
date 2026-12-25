@@ -1030,6 +1030,8 @@ class BackupManager(
         settingsRepo.saveHabitTimerHabits(s.habitTimerHabits.toSet())
         settingsRepo.saveHabitCountdownHabits(s.habitCountdownHabits.toSet())
         settingsRepo.saveHabitCountdownSeconds(s.habitCountdownSeconds)
+        settingsRepo.saveHabitCountdownAlerts(s.habitCountdownAlerts)
+        settingsRepo.saveHabitCountdownMp3Uris(s.habitCountdownMp3Uris)
         settingsRepo.saveLockWidgetExcludedHabits(s.lockWidgetExcludedHabits.toSet())
         settingsRepo.saveMediaHabits(s.mediaHabits.toSet())
         settingsRepo.saveMediaApps(s.mediaApps)
@@ -1475,6 +1477,8 @@ class BackupManager(
         habitTimerHabits = s.habitTimerHabits.toList(),
         habitCountdownHabits = s.habitCountdownHabits.toList(),
         habitCountdownSeconds = s.habitCountdownSeconds,
+        habitCountdownAlerts = s.habitCountdownAlerts,
+        habitCountdownMp3Uris = s.habitCountdownMp3Uris,
         lockWidgetExcludedHabits = s.lockWidgetExcludedHabits.toList(),
         mediaHabits = s.mediaHabits.toList(),
         mediaApps = s.mediaApps

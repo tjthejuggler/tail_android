@@ -56,6 +56,7 @@ import com.example.tail.ui.common.getHabitIconRes
 import com.example.tail.ui.timer.HabitCountdownRun
 import com.example.tail.ui.timer.countdownRecordedMinutes
 import com.example.tail.ui.timer.CountdownAlarm
+import com.example.tail.data.CountdownEndAlert
 import com.example.tail.ui.timer.CountdownFinishSound
 import com.example.tail.ui.timer.formatCountdownRemaining
 import com.example.tail.ui.timer.notifyCountdownCompleted
@@ -3330,21 +3331,26 @@ class FloatingBubbleService : Service() {
         hideTimerChip()
         setBubbleRunningVisuals(running = false)
         notifyCountdownCompleted(applicationContext, run)
-        if (onTime) playCountdownFinishSound()
+        if (onTime) playCountdownFinishSound(run.habit, run.lengthSeconds)
         writeMinutesToHabit(run.habit, countdownRecordedMinutes(run.lengthSeconds), 1) {
             handler.post { scheduleLingerStop() }
         }
     }
 
-    /** Plays the configured "Timer end sound" (Settings → Overlays & Tools); NONE is silent. */
-    private fun playCountdownFinishSound() {
+    /** Plays the habit's end alert (edit-mode, under "⏲ Habit Timer"): DEFAULT, NONE or a length-scaled MP3. */
+    private fun playCountdownFinishSound(habit: String, lengthSeconds: Int) {
         serviceScope.launch {
-            val sound = try {
-                settingsRepo.settingsFlow.first().habitCountdownFinishSound
+            val settings = try {
+                settingsRepo.settingsFlow.first()
             } catch (e: Exception) {
                 return@launch
             }
-            CountdownFinishSound.play(applicationContext, sound)
+            CountdownFinishSound.play(
+                applicationContext,
+                CountdownEndAlert.fromName(settings.habitCountdownAlerts[habit]),
+                settings.habitCountdownMp3Uris[habit],
+                lengthSeconds
+            )
         }
     }
 

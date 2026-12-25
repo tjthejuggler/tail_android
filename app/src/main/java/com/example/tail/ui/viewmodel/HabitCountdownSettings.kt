@@ -1,7 +1,7 @@
 package com.example.tail.ui.viewmodel
 
 import androidx.lifecycle.viewModelScope
-import com.example.tail.data.CountdownFinishSound
+import com.example.tail.data.CountdownEndAlert
 import com.example.tail.ui.timer.COUNTDOWN_MAX_SECONDS
 import com.example.tail.ui.timer.withCountdownType
 import kotlinx.coroutines.launch
@@ -70,14 +70,31 @@ fun HabitViewModel.setHabitCountdownLength(habitName: String, seconds: Int) {
 }
 
 /**
- * Sets the sound that plays when a "Habit Timer" countdown reaches zero
- * (Settings → Overlays & Tools → "Timer end sound");
- * [com.example.tail.data.CountdownFinishSound.NONE] silences it.
+ * Sets what plays when [habitName]'s "Habit Timer" countdown reaches zero
+ * (edit-mode, under the "⏲ Habit Timer" switch);
+ * [com.example.tail.data.CountdownEndAlert.NONE] silences it. Habits with no
+ * entry use the default alert.
  */
-fun HabitViewModel.setHabitCountdownFinishSound(sound: CountdownFinishSound) {
+fun HabitViewModel.setHabitCountdownAlert(habitName: String, alert: CountdownEndAlert) {
     viewModelScope.launch {
-        if (_settings.value.habitCountdownFinishSound == sound) return@launch
-        settingsRepo.saveHabitCountdownFinishSound(sound)
-        _settings.value = _settings.value.copy(habitCountdownFinishSound = sound)
+        val s = _settings.value
+        if (s.habitCountdownAlerts[habitName] == alert.name) return@launch
+        val updated = s.habitCountdownAlerts + (habitName to alert.name)
+        settingsRepo.saveHabitCountdownAlerts(updated)
+        _settings.value = s.copy(habitCountdownAlerts = updated)
+    }
+}
+
+/**
+ * Remembers the custom MP3 ([uri], a persisted content URI) for the MP3 alert
+ * of [habitName]; null goes back to the bundled default MP3.
+ */
+fun HabitViewModel.setHabitCountdownMp3(habitName: String, uri: String?) {
+    viewModelScope.launch {
+        val s = _settings.value
+        if (s.habitCountdownMp3Uris[habitName] == uri) return@launch
+        val updated = if (uri == null) s.habitCountdownMp3Uris - habitName else s.habitCountdownMp3Uris + (habitName to uri)
+        settingsRepo.saveHabitCountdownMp3Uris(updated)
+        _settings.value = s.copy(habitCountdownMp3Uris = updated)
     }
 }

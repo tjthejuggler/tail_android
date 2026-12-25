@@ -381,8 +381,10 @@ private val KEY_HABIT_TIMER_HABITS = stringSetPreferencesKey("habit_timer_habits
 // type enabled, and the remembered length per habit in SECONDS as a "habitName\x00seconds" kv string.
 private val KEY_HABIT_COUNTDOWN_HABITS = stringSetPreferencesKey("habit_countdown_habits")
 private val KEY_HABIT_COUNTDOWN_SECONDS = stringPreferencesKey("habit_countdown_seconds")
-// Sound at the end of a "Habit Timer" countdown — a [CountdownFinishSound] name ("NONE" = silent).
-private val KEY_HABIT_COUNTDOWN_FINISH_SOUND = stringPreferencesKey("habit_countdown_finish_sound")
+// Per-habit end alert of a "Habit Timer" countdown — a [CountdownEndAlert] name per habit — and
+// the custom MP3 (content URI) of the MP3 alert, both as encoded "habitName\x00value" kv strings.
+private val KEY_HABIT_COUNTDOWN_ALERTS = stringPreferencesKey("habit_countdown_alerts")
+private val KEY_HABIT_COUNTDOWN_MP3_URIS = stringPreferencesKey("habit_countdown_mp3_uris")
 // Habits with the first-class minutes value explicitly enabled (opt-in toggle)
 private val KEY_MINUTES_ENABLED_HABITS = stringSetPreferencesKey("minutes_enabled_habits")
 // Per-habit fallback source for minutes-primary habits (habit → none/sessions/value2),
@@ -1421,7 +1423,8 @@ class SettingsRepository(private val context: Context) {
             habitTimerHabits = prefs[KEY_HABIT_TIMER_HABITS] ?: emptySet(),
             habitCountdownHabits = prefs[KEY_HABIT_COUNTDOWN_HABITS] ?: emptySet(),
             habitCountdownSeconds = decodeIntMap(prefs[KEY_HABIT_COUNTDOWN_SECONDS] ?: ""),
-            habitCountdownFinishSound = CountdownFinishSound.fromName(prefs[KEY_HABIT_COUNTDOWN_FINISH_SOUND]),
+            habitCountdownAlerts = decodeFileUriMap(prefs[KEY_HABIT_COUNTDOWN_ALERTS] ?: ""),
+            habitCountdownMp3Uris = decodeFileUriMap(prefs[KEY_HABIT_COUNTDOWN_MP3_URIS] ?: ""),
             minutesEnabledHabits = prefs[KEY_MINUTES_ENABLED_HABITS] ?: emptySet(),
             minutesPrimaryFallbacks = decodeFileUriMap(prefs[KEY_MINUTES_PRIMARY_FALLBACKS] ?: ""),
             mediaHabits = prefs[KEY_MEDIA_HABITS] ?: emptySet(),
@@ -2550,9 +2553,14 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
-    /** Saves the sound that plays when a "Habit Timer" countdown reaches zero. */
-    suspend fun saveHabitCountdownFinishSound(sound: CountdownFinishSound) {
-        context.dataStore.edit { prefs -> prefs[KEY_HABIT_COUNTDOWN_FINISH_SOUND] = sound.name }
+    /** Saves the per-habit end alert ("Habit Timer" countdown): [CountdownEndAlert] name per habit. */
+    suspend fun saveHabitCountdownAlerts(alerts: Map<String, String>) {
+        context.dataStore.edit { prefs -> prefs[KEY_HABIT_COUNTDOWN_ALERTS] = encodeFileUriMap(alerts) }
+    }
+
+    /** Saves the per-habit custom MP3 (content URI) of a "Habit Timer" countdown's MP3 alert. */
+    suspend fun saveHabitCountdownMp3Uris(uris: Map<String, String>) {
+        context.dataStore.edit { prefs -> prefs[KEY_HABIT_COUNTDOWN_MP3_URIS] = encodeFileUriMap(uris) }
     }
 
     /** Saves the per-habit fallback source for minutes-primary habits. */

@@ -288,6 +288,9 @@ data class SettingsSection(
     // Per-habit "Habit Timer" countdown type: habits with it enabled + remembered length (seconds)
     val habitCountdownHabits: List<String> = emptyList(),
     val habitCountdownSeconds: Map<String, Int> = emptyMap(),
+    // End alert per habit (CountdownEndAlert name) + custom MP3 content URI per habit
+    val habitCountdownAlerts: Map<String, String> = emptyMap(),
+    val habitCountdownMp3Uris: Map<String, String> = emptyMap(),
     // Lock-widget exclusion list
     val lockWidgetExcludedHabits: List<String> = emptyList(),
     // Media habits (playback tracking) + per-habit media app overrides

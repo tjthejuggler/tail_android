@@ -2201,27 +2201,34 @@ data class AppSettings(
     val habitCountdownSeconds: Map<String, Int> = emptyMap(),
 
     /**
-     * Sound played when a "Habit Timer" countdown reaches zero
-     * (Settings → Overlays & Tools → "Timer end sound"). [CountdownFinishSound.NONE]
-     * silences it. Default: Skibidi.
+     * Per-habit end alert of a "Habit Timer" countdown (edit-mode, under the
+     * "⏲ Habit Timer" switch): a [CountdownEndAlert] name per habit. A habit
+     * with no entry uses the default alert.
      */
-    val habitCountdownFinishSound: CountdownFinishSound = CountdownFinishSound.SKIBIDI
+    val habitCountdownAlerts: Map<String, String> = emptyMap(),
+
+    /**
+     * Per-habit custom MP3 (content URI string) for [CountdownEndAlert.MP3];
+     * a habit with no entry uses the bundled default MP3. Only the start of
+     * the file plays, for a share of it proportional to the countdown length.
+     */
+    val habitCountdownMp3Uris: Map<String, String> = emptyMap()
 )
 
 /**
- * Sound that plays when a "Habit Timer" countdown reaches zero. Persisted by
- * name; an unknown name (e.g. removed in a later version) falls back to the
- * default. Add a value here plus a raw resource of the same lower-cased name
- * to offer another sound.
+ * What plays when a "Habit Timer" countdown reaches zero, chosen per habit in
+ * edit mode. Persisted by name; an unknown name (e.g. removed in a later
+ * version) falls back to the default.
  */
-enum class CountdownFinishSound(val label: String) {
-    SKIBIDI("Skibidi"),
-    NONE("None");
+enum class CountdownEndAlert(val label: String) {
+    DEFAULT("Default alert"),
+    NONE("None"),
+    MP3("MP3");
 
     companion object {
-        /** Decodes a persisted enum name, falling back to SKIBIDI. */
-        fun fromName(raw: String?): CountdownFinishSound =
-            entries.firstOrNull { it.name == raw } ?: SKIBIDI
+        /** Decodes a persisted enum name, falling back to DEFAULT. */
+        fun fromName(raw: String?): CountdownEndAlert =
+            entries.firstOrNull { it.name == raw } ?: DEFAULT
     }
 }
 

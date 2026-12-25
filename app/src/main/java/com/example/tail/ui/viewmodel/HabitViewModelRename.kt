@@ -94,6 +94,8 @@ internal suspend fun saveRenamedSettings(repo: SettingsRepository, s: AppSetting
     repo.saveVoiceTriggerWords(s.voiceTriggerWords)
     repo.saveVoiceTriggerIncrements(s.voiceTriggerIncrements)
     repo.saveHabitCountdownSeconds(s.habitCountdownSeconds)
+    repo.saveHabitCountdownAlerts(s.habitCountdownAlerts)
+    repo.saveHabitCountdownMp3Uris(s.habitCountdownMp3Uris)
     repo.saveMinutesPrimaryFallbacks(s.minutesPrimaryFallbacks)
     repo.saveWaterDailyGoals(s.waterDailyGoals)
     repo.saveRollForwardManualDates(s.rollForwardManualDates)

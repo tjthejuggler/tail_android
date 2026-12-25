@@ -84,6 +84,8 @@ import com.example.tail.ui.viewmodel.toggleRecordNotif
 import com.example.tail.ui.viewmodel.toggleCustomPointRanges
 import com.example.tail.ui.viewmodel.toggleDisabledHabit
 import com.example.tail.ui.viewmodel.toggleHabitStopwatch
+import com.example.tail.ui.viewmodel.setHabitCountdownAlert
+import com.example.tail.ui.viewmodel.setHabitCountdownMp3
 import com.example.tail.ui.viewmodel.toggleHabitCountdown
 import com.example.tail.ui.viewmodel.setHabitCountdownLength
 import com.example.tail.ui.viewmodel.toggleInvertedBinary
@@ -571,7 +573,11 @@ internal fun EditBarHost(
             enabledHabits = settings.habitCountdownHabits,
             seconds = settings.habitCountdownSeconds,
             onToggle = { name -> viewModel.toggleHabitCountdown(name) },
-            onSetLength = { name, seconds -> viewModel.setHabitCountdownLength(name, seconds) }
+            onSetLength = { name, seconds -> viewModel.setHabitCountdownLength(name, seconds) },
+            alerts = settings.habitCountdownAlerts,
+            mp3Uris = settings.habitCountdownMp3Uris,
+            onSetAlert = { name, alert -> viewModel.setHabitCountdownAlert(name, alert) },
+            onPickMp3 = { name, uri -> viewModel.setHabitCountdownMp3(name, uri) }
         ),
         minutesEnabled = selectedHabitName?.let {
             viewModel.isMinutesEnabled(it)
