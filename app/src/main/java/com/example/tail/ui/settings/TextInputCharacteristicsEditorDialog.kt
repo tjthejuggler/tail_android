@@ -36,6 +36,8 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.example.tail.ui.theme.tailPanel
+import com.example.tail.ui.theme.tailWell
 
 /**
  * Edit-mode editor for the "characteristics" sub-feature of a text-input
@@ -88,7 +90,7 @@ internal fun TextInputCharacteristicsEditorDialog(
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
-                .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                .tailPanel()
                 .padding(16.dp)
         ) {
             Text(habitName, color = Color(0xFF88DDFF), fontSize = 15.sp)
@@ -107,7 +109,7 @@ internal fun TextInputCharacteristicsEditorDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 140.dp)
-                        .background(Color(0xFF111111), RoundedCornerShape(6.dp))
+                        .tailWell()
                 ) {
                     LazyColumn(Modifier.padding(vertical = 4.dp)) {
                         items(characteristics.value) { name ->
@@ -212,7 +214,7 @@ internal fun TextInputCharacteristicsEditorDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 220.dp)
-                        .background(Color(0xFF111111), RoundedCornerShape(6.dp))
+                        .tailWell()
                 ) {
                     LazyColumn(Modifier.padding(vertical = 4.dp)) {
                         items(options) { option ->

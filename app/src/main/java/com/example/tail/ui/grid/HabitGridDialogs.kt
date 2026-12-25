@@ -196,6 +196,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.example.tail.ui.theme.TailAccentButton
+import com.example.tail.ui.theme.tailPanel
 
 /**
  * Host wrapper for the meal detail dialog. Extracted from HabitGridScreen so
@@ -279,7 +281,7 @@ internal fun DatedEntryRefreshConfirmDialog(
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
-                .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                .tailPanel()
                 .padding(20.dp)
                 .verticalScroll(rememberScrollState())
         ) {
@@ -405,18 +407,13 @@ internal fun DatedEntryRefreshConfirmDialog(
                     Text("Cancel", color = Color(0xFF888888))
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                Button(
+                TailAccentButton(
                     onClick = onConfirm,
                     enabled = preview.hasChanges,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF1A1A3A),
-                        disabledContainerColor = Color(0xFF2A2A2A)
-                    )
+                    accent = Color(0xFF88AAFF)
                 ) {
                     Text(
-                        "Refresh",
-                        color = if (preview.hasChanges) Color(0xFF88AAFF) else Color(0xFF555566)
-                    )
+                        "Refresh")
                 }
             }
         }
@@ -437,7 +434,7 @@ internal fun RenameScreenDialog(
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
-                .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                .tailPanel()
                 .padding(20.dp)
         ) {
             Text(
@@ -469,15 +466,15 @@ internal fun RenameScreenDialog(
                     Text("Cancel", color = Color(0xFF888888))
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                Button(
+                TailAccentButton(
                     onClick = {
                         val trimmed = name.trim()
                         if (trimmed.isNotEmpty()) onConfirm(trimmed)
                     },
                     enabled = name.trim().isNotEmpty(),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5A3A00))
+                    accent = Color(0xFFFFAA00)
                 ) {
-                    Text("Rename", color = Color(0xFFFFAA00))
+                    Text("Rename")
                 }
             }
         }
@@ -501,7 +498,7 @@ internal fun RenameHabitDialog(
         Dialog(onDismissRequest = { showConfirmation = false }) {
             Column(
                 modifier = Modifier
-                    .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                    .tailPanel()
                     .padding(20.dp)
             ) {
                 Text(
@@ -532,14 +529,14 @@ internal fun RenameHabitDialog(
                         Text("Cancel", color = Color(0xFF888888))
                     }
                     Spacer(modifier = Modifier.width(8.dp))
-                    Button(
+                    TailAccentButton(
                         onClick = {
                             showConfirmation = false
                             onConfirm(name.trim())
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5A3A00))
+                        accent = Color(0xFFFFAA00)
                     ) {
-                        Text("Rename", color = Color(0xFFFFAA00))
+                        Text("Rename")
                     }
                 }
             }
@@ -549,7 +546,7 @@ internal fun RenameHabitDialog(
         Dialog(onDismissRequest = onDismiss) {
             Column(
                 modifier = Modifier
-                    .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                    .tailPanel()
                     .padding(20.dp)
             ) {
                 Text(
@@ -581,7 +578,7 @@ internal fun RenameHabitDialog(
                         Text("Cancel", color = Color(0xFF888888))
                     }
                     Spacer(modifier = Modifier.width(8.dp))
-                    Button(
+                    TailAccentButton(
                         onClick = {
                             val trimmed = name.trim()
                             if (trimmed.isNotEmpty() && trimmed != currentName) {
@@ -591,9 +588,9 @@ internal fun RenameHabitDialog(
                             }
                         },
                         enabled = name.trim().isNotEmpty() && name.trim() != currentName,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5A3A00))
+                        accent = Color(0xFFFFAA00)
                     ) {
-                        Text("Next", color = Color(0xFFFFAA00))
+                        Text("Next")
                     }
                 }
             }
@@ -614,7 +611,7 @@ internal fun AddScreenDialog(
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
-                .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                .tailPanel()
                 .padding(20.dp)
         ) {
             Text(
@@ -646,15 +643,15 @@ internal fun AddScreenDialog(
                     Text("Cancel", color = Color(0xFF888888))
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                Button(
+                TailAccentButton(
                     onClick = {
                         val trimmed = name.trim()
                         if (trimmed.isNotEmpty()) onConfirm(trimmed)
                     },
                     enabled = name.trim().isNotEmpty(),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5A3A00))
+                    accent = Color(0xFFFFAA00)
                 ) {
-                    Text("Add", color = Color(0xFFFFAA00))
+                    Text("Add")
                 }
             }
         }
@@ -683,7 +680,7 @@ internal fun IncrementAmountsEditorDialog(
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
-                .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                .tailPanel()
                 .padding(20.dp)
         ) {
             Text(
@@ -741,7 +738,7 @@ internal fun IncrementAmountsEditorDialog(
                     Text("Cancel", color = Color(0xFF888888))
                 }
                 Spacer(modifier = Modifier.padding(horizontal = 4.dp))
-                Button(
+                TailAccentButton(
                     onClick = {
                         val parsed = amountsText
                             .split(",")
@@ -750,9 +747,9 @@ internal fun IncrementAmountsEditorDialog(
                             .distinct()
                         onSave(parsed)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A2800))
+                    accent = Color(0xFFFFCC44)
                 ) {
-                    Text("Save", color = Color(0xFFFFCC44))
+                    Text("Save")
                 }
             }
         }
@@ -783,7 +780,7 @@ internal fun PointRangesEditorDialog(
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
-                .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                .tailPanel()
                 .padding(20.dp)
                 .verticalScroll(rememberScrollState())
         ) {
@@ -877,7 +874,7 @@ internal fun PointRangesEditorDialog(
             Spacer(modifier = Modifier.height(12.dp))
 
             // Add Range button
-            Button(
+            TailAccentButton(
                 onClick = {
                     // Auto-calculate new range based on the previous one
                     val lastIndex = rangeStates.size - 1
@@ -901,10 +898,10 @@ internal fun PointRangesEditorDialog(
                     
                     rangeStates.add(mutableStateOf(Pair(newMin, newMax)))
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4A2A6A)),
+                accent = Color(0xFFBB88FF),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("+ Add Point Range", color = Color(0xFFBB88FF), fontSize = 12.sp)
+                Text("+ Add Point Range", fontSize = 12.sp)
             }
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -918,7 +915,7 @@ internal fun PointRangesEditorDialog(
                     Text("Cancel", color = Color(0xFF888888))
                 }
                 Spacer(modifier = Modifier.padding(horizontal = 4.dp))
-                Button(
+                TailAccentButton(
                     onClick = {
                         val ranges = rangeStates.map { state -> val (minText, maxText) = state.value
                             com.example.tail.data.PointRange(
@@ -928,9 +925,9 @@ internal fun PointRangesEditorDialog(
                         }
                         onSave(ranges)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4A2A6A))
+                    accent = Color(0xFFBB88FF)
                 ) {
-                    Text("Save", color = Color(0xFFBB88FF))
+                    Text("Save")
                 }
             }
         }
@@ -950,7 +947,7 @@ internal fun AddHabitDialog(
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
-                .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                .tailPanel()
                 .padding(20.dp)
         ) {
             Text(
@@ -982,15 +979,15 @@ internal fun AddHabitDialog(
                     Text("Cancel", color = Color(0xFF888888))
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                Button(
+                TailAccentButton(
                     onClick = {
                         val trimmed = name.trim()
                         if (trimmed.isNotEmpty()) onConfirm(trimmed)
                     },
                     enabled = name.trim().isNotEmpty(),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1A3A1A))
+                    accent = Color(0xFF88FF88)
                 ) {
-                    Text("Add", color = Color(0xFF88FF88))
+                    Text("Add")
                 }
             }
         }
@@ -1020,7 +1017,7 @@ internal fun SetCountDialog(
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
-                .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                .tailPanel()
                 .padding(20.dp)
         ) {
             Text(
@@ -1061,14 +1058,14 @@ internal fun SetCountDialog(
                     Text("Cancel", color = Color(0xFF888888))
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                Button(
+                TailAccentButton(
                     onClick = {
                         val newCount = countText.toIntOrNull() ?: 0
                         onConfirm(newCount)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5A3A00))
+                    accent = Color(0xFFFFAA00)
                 ) {
-                    Text("Set", color = Color(0xFFFFAA00))
+                    Text("Set")
                 }
             }
         }
@@ -1094,7 +1091,7 @@ internal fun HabitNoteDialog(
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
-                .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                .tailPanel()
                 .padding(20.dp)
         ) {
             Text(
@@ -1139,11 +1136,11 @@ internal fun HabitNoteDialog(
                     Text("Cancel", color = Color(0xFF888888))
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                Button(
+                TailAccentButton(
                     onClick = { onConfirm(noteText) },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5A4A00))
+                    accent = Color(0xFFFFCC44)
                 ) {
-                    Text("Save", color = Color(0xFFFFCC44))
+                    Text("Save")
                 }
             }
         }
@@ -1169,7 +1166,7 @@ internal fun DeleteHabitConfirmDialog(
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
-                .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                .tailPanel()
                 .padding(20.dp)
         ) {
             Text(
@@ -1237,16 +1234,12 @@ internal fun DeleteHabitConfirmDialog(
                     Text("Cancel", color = Color(0xFF888888))
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                Button(
+                TailAccentButton(
                     onClick = { onConfirm(alsoDeleteData) },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (alsoDeleteData) Color(0xFF550000) else Color(0xFF3A0000)
-                    )
+                    accent = Color(0xFFFF8888)
                 ) {
                     Text(
-                        if (alsoDeleteData) "Delete All" else "Delete",
-                        color = Color(0xFFFF8888)
-                    )
+                        if (alsoDeleteData) "Delete All" else "Delete")
                 }
             }
         }
@@ -1267,7 +1260,7 @@ internal fun MaxOneRecalcConfirmDialog(
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
-                .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                .tailPanel()
                 .padding(20.dp)
         ) {
             Text(
@@ -1302,18 +1295,13 @@ internal fun MaxOneRecalcConfirmDialog(
                     Text("Future only", color = Color(0xFFAAAAAA))
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                Button(
+                TailAccentButton(
                     onClick = onUpdatePast,
                     enabled = affectedDays > 0,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF1A4A1A),
-                        disabledContainerColor = Color(0xFF1A2A1A)
-                    )
+                    accent = Color(0xFF88FF88)
                 ) {
                     Text(
-                        "Update past",
-                        color = if (affectedDays > 0) Color(0xFF88FF88) else Color(0xFF556655)
-                    )
+                        "Update past")
                 }
             }
         }
@@ -1334,7 +1322,7 @@ internal fun MaxOneRestoreConfirmDialog(
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
-                .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                .tailPanel()
                 .padding(20.dp)
         ) {
             Text(
@@ -1371,18 +1359,13 @@ internal fun MaxOneRestoreConfirmDialog(
                     Text("Leave as-is", color = Color(0xFFAAAAAA))
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                Button(
+                TailAccentButton(
                     onClick = onRestore,
                     enabled = restorableDays > 0,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF3A2A00),
-                        disabledContainerColor = Color(0xFF2A2A1A)
-                    )
+                    accent = Color(0xFFFFCC44)
                 ) {
                     Text(
-                        "Restore",
-                        color = if (restorableDays > 0) Color(0xFFFFCC44) else Color(0xFF665544)
-                    )
+                        "Restore")
                 }
             }
         }
@@ -1447,15 +1430,15 @@ internal fun ChessComLinkToggle(
     if (isLinked || dropdownExpanded) {
         Spacer(modifier = Modifier.height(4.dp))
         Box {
-            Button(
+            TailAccentButton(
                 onClick = { dropdownExpanded = true },
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF003355)),
+                accent = Color(0xFF44BBFF),
                 modifier = Modifier.height(32.dp)
             ) {
                 val label = if (currentLink != null) {
                     ChessComType.fromKey(currentLink)?.label ?: "Select type"
                 } else "Select type"
-                Text(label, fontSize = 11.sp, color = Color(0xFF44BBFF))
+                Text(label, fontSize = 11.sp)
             }
             DropdownMenu(
                 expanded = dropdownExpanded,

@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import com.example.tail.ui.theme.tailPanel
 
 /**
  * Quick popup for adjusting a habit increment timestamp.
@@ -89,7 +90,7 @@ fun QuickTimestampEditorDialog(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF2A2A2E), RoundedCornerShape(12.dp))
+                    .tailPanel()
                     .border(1.dp, Color(0xFF555555), RoundedCornerShape(12.dp))
                     .padding(vertical = 8.dp),
                 contentAlignment = Alignment.Center

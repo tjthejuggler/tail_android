@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import java.util.Calendar
+import com.example.tail.ui.theme.tailPanel
 
 /**
  * Dialog for selecting which habits appear in the map screen's stats panel.
@@ -70,7 +71,7 @@ fun MapSettingsDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF0D0D0D), RoundedCornerShape(12.dp))
+                .tailPanel(accent = null)
                 .padding(16.dp)
         ) {
             LazyColumn(modifier = Modifier.fillMaxWidth()) {

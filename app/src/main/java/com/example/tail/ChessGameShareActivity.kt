@@ -54,6 +54,7 @@ import com.example.tail.widget.ChessPhase2V3Engine
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import com.example.tail.ui.theme.tailPanel
 
 /**
  * ♟ Share-sheet target for the Phase 2 Post-Game Audit.
@@ -400,7 +401,7 @@ class ChessGameShareActivity : ComponentActivity() {
         Dialog(onDismissRequest = onDone) {
             Column(
                 modifier = Modifier
-                    .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                    .tailPanel()
                     .padding(20.dp)
             ) {
                 when (state) {

@@ -200,6 +200,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.example.tail.ui.theme.tailPanel
 
 @Composable
 internal fun RestoreFromBackupButton(onClick: () -> Unit) {
@@ -644,7 +645,7 @@ internal fun HabitRestoreConfirmDialog(
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
-                .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                .tailPanel()
                 .padding(20.dp)
         ) {
             Text(
@@ -773,7 +774,7 @@ internal fun IconPickerDialog(
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
-                .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                .tailPanel()
                 .padding(16.dp)
         ) {
             Text(
@@ -1103,7 +1104,7 @@ internal fun IconPickerDialog(
         Dialog(onDismissRequest = { deleteConfirmAiIcon = null }) {
             Column(
                 modifier = Modifier
-                    .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                    .tailPanel()
                     .padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -1733,7 +1734,7 @@ internal fun RollForwardConfirmDialog(
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
-                .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                .tailPanel()
                 .padding(20.dp)
         ) {
             Text(
@@ -1966,7 +1967,7 @@ internal fun AppPickerDialog(
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
-                .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                .tailPanel()
                 .padding(16.dp)
         ) {
             Text(

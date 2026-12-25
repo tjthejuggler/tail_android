@@ -51,6 +51,8 @@ import androidx.compose.ui.window.Dialog
 import com.example.tail.data.movie.BridgeMovie
 import com.example.tail.ui.loading.HabitLoadingSpinner
 import com.example.tail.ui.loading.LoadingMetrics
+import com.example.tail.ui.theme.tailPanel
+import com.example.tail.ui.theme.tailWell
 
 /**
  * Dialog shown when the user taps a habit that has "text input" enabled.
@@ -194,7 +196,7 @@ fun TextInputDialog(
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
-                .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                .tailPanel()
                 .padding(20.dp)
         ) {
             // ── Title ──────────────────────────────────────────────────────────
@@ -260,7 +262,7 @@ fun TextInputDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 180.dp)
-                            .background(Color(0xFF111111), RoundedCornerShape(6.dp))
+                            .tailWell()
                     ) {
                         LazyColumn(modifier = Modifier.padding(vertical = 4.dp)) {
                             items(recentMovies.take(5)) { movie ->
@@ -345,7 +347,7 @@ fun TextInputDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 150.dp)
-                        .background(Color(0xFF111111), RoundedCornerShape(6.dp))
+                        .tailWell()
                 ) {
                     LazyColumn(modifier = Modifier.padding(vertical = 4.dp)) {
                         items(todayEntries) { (timestamp, text) ->
@@ -482,7 +484,7 @@ fun TextInputDialog(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xFF111111), RoundedCornerShape(6.dp))
+                            .tailWell()
                             .padding(vertical = 8.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -539,7 +541,7 @@ fun TextInputDialog(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(Color(0xFF111111), RoundedCornerShape(6.dp))
+                                .tailWell()
                                 .padding(vertical = 8.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -690,7 +692,7 @@ fun TextInputDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 200.dp)
-                            .background(Color(0xFF111111), RoundedCornerShape(6.dp))
+                            .tailWell()
                     ) {
                         if (filteredOptions.isEmpty()) {
                             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -916,7 +918,7 @@ fun TextInputDialog(
                 }) {
                     Column(
                         modifier = Modifier
-                            .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                            .tailPanel()
                             .padding(16.dp)
                     ) {
                         Text("Characteristics", color = Color(0xFF88DDFF), fontSize = 14.sp)

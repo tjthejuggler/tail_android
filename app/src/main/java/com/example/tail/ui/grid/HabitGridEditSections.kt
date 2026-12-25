@@ -194,6 +194,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.example.tail.ui.theme.tailPanel
 
 @Composable
 internal fun EditModeValueEditorRow(
@@ -747,7 +748,7 @@ internal fun InvertConfirmDialog(
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
-                .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                .tailPanel()
                 .padding(20.dp)
         ) {
             Text(

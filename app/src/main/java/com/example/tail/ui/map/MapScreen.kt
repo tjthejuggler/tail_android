@@ -143,6 +143,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.example.tail.ui.theme.tailPanel
 
 /** 4-tuple helper for the LaunchedEffect that loads map data in one pass. */
 private data class Result4<A, B, C, D>(
@@ -2440,7 +2441,7 @@ private fun SimpleListPopup(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF0D0D0D), RoundedCornerShape(12.dp))
+                .tailPanel(accent = null)
                 .padding(16.dp)
         ) {
             Row(
@@ -2483,7 +2484,7 @@ private fun HabitBreakdownPopup(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF0D0D0D), RoundedCornerShape(12.dp))
+                .tailPanel(accent = null)
                 .padding(16.dp)
         ) {
             Text("Habits today", color = accent, fontSize = 14.sp)
@@ -2559,7 +2560,7 @@ private fun LocationTimelinePopup(
             modifier = Modifier
                 .widthIn(min = 480.dp, max = 700.dp)
                 .fillMaxHeight(0.75f)
-                .background(Color(0xFF0D0D0D), RoundedCornerShape(12.dp))
+                .tailPanel(accent = null)
                 .padding(16.dp)
         ) {
             Text("Location Timeline", color = accent, fontSize = 14.sp)
@@ -2748,7 +2749,7 @@ private fun IgnoredCountriesDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF0D0D0D), RoundedCornerShape(12.dp))
+                .tailPanel(accent = null)
                 .padding(16.dp)
         ) {
             Text("Ignored country names", color = accent, fontSize = 14.sp)
@@ -3087,7 +3088,7 @@ private fun AddSecondaryLocationDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF0D0D0D), RoundedCornerShape(12.dp))
+                .tailPanel(accent = null)
                 .padding(16.dp)
         ) {
             Text("Locations for ${date.format(MAP_DATE_FMT)}", color = accent, fontSize = 14.sp)

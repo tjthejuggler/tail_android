@@ -33,7 +33,7 @@ data class BackupBundle(
     /** Location data: per-day labels, per-day coordinates, ignored country list. */
     val locations: LocationsSection = LocationsSection(),
 
-    /** Debug-mode persistent state (saved notes etc.). */
+    /** The debug tools' persistent state (the assist actions' folder). */
     val debug: DebugSection = DebugSection(),
 
     /**
@@ -333,32 +333,9 @@ data class LocationsSection(
     val ignoredCountriesSeeded: Boolean = false
 )
 
+/** What is left of the debug tools (the dev popup and its items moved to OCDroid on 2026-12-25). */
 data class DebugSection(
-    val debugModeEnabled: Boolean = false,
-    val debugFileDirUri: String = "",
-    /** The dev popup's items (bugs, features, replies) as the app stores them — see DevItemJson. */
-    val devItemsJson: String? = null,
-    /** Null in a backup made before the side-key switch existed; it was on by default then too. */
-    val devSideKeyEnabled: Boolean? = null,
-    /** Null in a backup made before jobs could run on the server; they were preferred then too. */
-    val devJobsOnServer: Boolean? = null,
-    val devIgnoredApps: List<String>? = null,
-    /** Written until 2026-12 as the bubble's saved notes; read back since, as items. */
-    val savedNotes: List<DebugSavedNoteBackup> = emptyList(),
-    /** Raw content of `files/debug_tail.json` (submitted debug notes archive), or null. */
-    val debugTailJson: String? = null
-)
-
-/** Backup form of [com.example.tail.data.debug.SavedNote]. */
-data class DebugSavedNoteBackup(
-    val id: String = "",
-    val timestamp: String = "",
-    val screenRoute: String = "",
-    val screenLabel: String = "",
-    val sourceFile: String = "",
-    val sourceFunctions: String = "",
-    val noteType: String = "",
-    val noteText: String = ""
+    val debugFileDirUri: String = ""
 )
 
 data class AiIconsSection(

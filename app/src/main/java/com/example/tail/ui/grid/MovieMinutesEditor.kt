@@ -23,6 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.tail.ui.common.DurationWheelPicker
+import com.example.tail.ui.theme.tailWell
 
 /**
  * Shared helpers + UI for overriding a movie habit's watch length.
@@ -103,7 +104,7 @@ internal fun MovieMinutesWheelRow(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF111111), RoundedCornerShape(6.dp))
+                .tailWell()
                 .padding(vertical = 8.dp),
             contentAlignment = Alignment.Center
         ) {

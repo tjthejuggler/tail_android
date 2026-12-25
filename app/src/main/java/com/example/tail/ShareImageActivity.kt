@@ -50,6 +50,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import com.example.tail.ui.theme.tailPanel
+import com.example.tail.ui.theme.tailWell
 
 /**
  * Quick Capture share target for IMAGES.
@@ -135,7 +137,7 @@ class ShareImageActivity : ComponentActivity() {
         Dialog(onDismissRequest = onDismiss) {
             Column(
                 modifier = Modifier
-                    .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                    .tailPanel()
                     .padding(20.dp)
             ) {
                 Text(
@@ -258,7 +260,7 @@ class ShareImageActivity : ComponentActivity() {
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 320.dp)
-                .background(Color(0xFF111111), RoundedCornerShape(6.dp))
+                .tailWell()
         ) {
             LazyColumn(modifier = Modifier.padding(vertical = 4.dp)) {
                 items(entries.size) { i ->

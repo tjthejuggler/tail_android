@@ -609,23 +609,6 @@
         </activity>
 
         <!--
-            DevPopupActivity: the dev popup — a sheet over the app that was
-            in front when the side key was held (one of the user's own apps),
-            or over Tail when its debug bubble is tapped. Transparent and in
-            a task of its own, so the app behind is exactly there again when
-            the sheet closes. Not exported: started by MediaCaptureActivity's
-            side-key rule and by the bubble.
-        -->
-        <activity
-            android:name=".DevPopupActivity"
-            android:exported="false"
-            android:excludeFromRecents="true"
-            android:noHistory="true"
-            android:taskAffinity=""
-            android:windowSoftInputMode="adjustResize"
-            android:theme="@style/Theme.Tail.Transparent" />
-
-        <!--
             ════════════════════════════════════════════════════════════════
             Floating Bubble Overlay
             ════════════════════════════════════════════════════════════════

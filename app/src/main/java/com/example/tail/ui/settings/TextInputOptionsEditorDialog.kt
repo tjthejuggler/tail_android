@@ -44,6 +44,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.example.tail.ui.theme.tailPanel
+import com.example.tail.ui.theme.tailWell
 
 /** A single option as shown in the editor: text, usage count, description. */
 data class TextOptionEntry(
@@ -165,7 +167,7 @@ internal fun TextInputOptionsEditorDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = screenHeight * 0.9f)
-                .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                .tailPanel()
                 .padding(20.dp)
         ) {
             // ── Title ──────────────────────────────────────────────────────
@@ -194,7 +196,7 @@ internal fun TextInputOptionsEditorDialog(
                 modifier = Modifier
                     .weight(1f, fill = false)
                     .fillMaxWidth()
-                    .background(Color(0xFF111111), RoundedCornerShape(6.dp))
+                    .tailWell()
             ) {
                 // ── Options (decomposed singles) ───────────────────────────
                 if (options.isEmpty()) {

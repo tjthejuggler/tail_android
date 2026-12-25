@@ -1,6 +1,13 @@
 package com.example.tail.ui.grid
 
 import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Brush
+import com.example.tail.ui.theme.TailAccentButton
+import com.example.tail.ui.theme.TailDialogTitle
+import com.example.tail.ui.theme.TailSurfaces
+import com.example.tail.ui.theme.TailValueRow
+import com.example.tail.ui.theme.tailPanel
+import com.example.tail.ui.theme.tailWell
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -68,60 +75,37 @@ fun TimerSessionDialog(
     var showMinutesWheel by remember { mutableStateOf(false) }
     var showTimeWheel by remember { mutableStateOf(false) }
 
+    val accent = TailSurfaces.Amber
+
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
-                .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
-                .padding(20.dp)
+                .tailPanel(accent)
+                .padding(horizontal = 18.dp, vertical = 18.dp)
         ) {
-            Text(
-                text = habitName,
-                color = Color(0xFFFFD700),
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold
+            TailDialogTitle(
+                title = habitName,
+                accent = accent,
+                subtitle = "Log session \u00b7 $dateLabel"
             )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = "Log session — $dateLabel",
-                color = Color(0xFF888888),
-                fontSize = 11.sp
-            )
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             // ── Minutes row ────────────────────────────────────────────────
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Minutes",
-                    color = Color(0xFF888888),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.5.sp
-                )
-                TextButton(
-                    onClick = { showMinutesWheel = !showMinutesWheel },
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                        start = 4.dp, end = 4.dp, top = 0.dp, bottom = 0.dp
-                    )
-                ) {
-                    Text(
-                        text = if (showMinutesWheel) "Done" else (
-                            if (minutes >= 60) "${minutes / 60} h ${minutes % 60} min"
-                            else "$minutes min"
-                        ),
-                        color = Color(0xFFFFAA00),
-                        fontSize = 13.sp
-                    )
-                }
-            }
+            TailValueRow(
+                label = "Minutes",
+                value = if (showMinutesWheel) "Done" else (
+                    if (minutes >= 60) "${minutes / 60} h ${minutes % 60} min"
+                    else "$minutes min"
+                ),
+                accent = accent,
+                onClick = { showMinutesWheel = !showMinutesWheel }
+            )
             if (showMinutesWheel) {
+                Spacer(modifier = Modifier.height(8.dp))
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFF111111), RoundedCornerShape(6.dp))
+                        .tailWell(accent)
                         .padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -129,46 +113,31 @@ fun TimerSessionDialog(
                     com.example.tail.ui.common.DurationWheelPicker(
                         totalMinutes = minutes,
                         onDurationChange = { minutes = it },
-                        accent = Color(0xFFFFAA00)
+                        accent = accent
                     )
                 }
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(14.dp))
             } else {
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(12.dp))
             }
 
+            DialogSectionDivider(accent)
+            Spacer(modifier = Modifier.height(12.dp))
+
             // ── End-time row ───────────────────────────────────────────────
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "End time",
-                    color = Color(0xFF888888),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.5.sp
-                )
-                TextButton(
-                    onClick = { showTimeWheel = !showTimeWheel },
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                        start = 4.dp, end = 4.dp, top = 0.dp, bottom = 0.dp
-                    )
-                ) {
-                    Text(
-                        text = if (showTimeWheel) "Done"
-                        else String.format(java.util.Locale.US, "%02d:%02d", endHour, endMinute),
-                        color = Color(0xFFFFAA00),
-                        fontSize = 13.sp
-                    )
-                }
-            }
+            TailValueRow(
+                label = "End time",
+                value = if (showTimeWheel) "Done"
+                else String.format(java.util.Locale.US, "%02d:%02d", endHour, endMinute),
+                accent = accent,
+                onClick = { showTimeWheel = !showTimeWheel }
+            )
             if (showTimeWheel) {
+                Spacer(modifier = Modifier.height(8.dp))
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFF111111), RoundedCornerShape(6.dp))
+                        .tailWell(accent)
                         .padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -176,13 +145,16 @@ fun TimerSessionDialog(
                         hour24 = endHour,
                         minute = endMinute,
                         onTimeChange = { h, m -> endHour = h; endMinute = m },
-                        accent = Color(0xFFFFAA00)
+                        accent = accent
                     )
                 }
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(14.dp))
             } else {
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(12.dp))
             }
+
+            DialogSectionDivider(accent)
+            Spacer(modifier = Modifier.height(12.dp))
 
             // ── Buttons ────────────────────────────────────────────────────
             Row(
@@ -191,24 +163,35 @@ fun TimerSessionDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TextButton(onClick = onDismiss) {
-                    Text("Cancel", color = Color(0xFF888888))
+                    Text("Cancel", color = TailSurfaces.TextSecondary)
                 }
-                Spacer(modifier = Modifier.width(4.dp))
-                val canSave = minutes > 0
-                androidx.compose.material3.Button(
+                Spacer(modifier = Modifier.width(8.dp))
+                TailAccentButton(
                     onClick = { onSave(minutes, endHour, endMinute) },
-                    enabled = canSave,
-                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF5A3A00),
-                        disabledContainerColor = Color(0xFF2A2A2A)
-                    )
+                    accent = accent,
+                    enabled = minutes > 0
                 ) {
-                    Text(
-                        "Save",
-                        color = if (canSave) Color(0xFFFFAA00) else Color(0xFF777777)
-                    )
+                    Text("Save", fontWeight = FontWeight.SemiBold)
                 }
             }
         }
     }
+}
+
+/**
+ * Thin divider between dialog sections: a faint accent line that fades out
+ * toward both edges.
+ */
+@Composable
+internal fun DialogSectionDivider(accent: Color) {
+    androidx.compose.foundation.layout.Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(1.dp)
+            .background(
+                Brush.horizontalGradient(
+                    listOf(accent.copy(alpha = 0f), accent.copy(alpha = 0.35f), accent.copy(alpha = 0f))
+                )
+            )
+    )
 }

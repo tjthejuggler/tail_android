@@ -36,16 +36,12 @@ import com.example.tail.data.TimedDataRepository
 import com.example.tail.data.backup.AutoBackupManager
 import com.example.tail.data.backup.BackupManager
 import com.example.tail.data.backup.GoogleDriveManager
-import com.example.tail.data.debug.DebugPreferences
-import com.example.tail.data.debug.DevRepository
-import com.example.tail.data.debug.DevRoute
 import com.example.tail.data.parseDate
 import com.example.tail.ui.advice.AdviceViewModel
 import com.example.tail.ui.advice.AdviceViewModelFactory
 import com.example.tail.data.ExperimentStatus
 import com.example.tail.data.ExperimentStatusStore
 import com.example.tail.ui.chess.ChessReadinessStatsScreen
-import com.example.tail.ui.debug.DebugBubbleOverlay
 import com.example.tail.ui.experiment.ExperimentFlashOverlay
 import com.example.tail.ui.grid.HabitGridScreen
 import com.example.tail.ui.map.MapScreen
@@ -234,9 +230,6 @@ class MainActivity : ComponentActivity() {
         // history means days are lost without frequent runs). KEEP policy.
         com.example.tail.notify.PhoneUsageWorker.schedule(applicationContext)
 
-        val debugPrefs = DebugPreferences(applicationContext)
-        val devRepo = DevRepository.get(applicationContext)
-
         val adviceRepo = AdviceRepository(applicationContext)
 
         val habitsRepo = HabitsRepository()
@@ -252,8 +245,7 @@ class MainActivity : ComponentActivity() {
             habitsRepo = habitsRepo,
             textInputRepo = textInputRepo,
             subtypeDataRepo = subtypeDataRepo,
-            timedDataRepo = timedDataRepo,
-            debugPrefs = debugPrefs
+            timedDataRepo = timedDataRepo
         )
 
         val autoBackupManager = AutoBackupManager(
@@ -278,8 +270,6 @@ class MainActivity : ComponentActivity() {
                     subtypeDataRepo = subtypeDataRepo,
                     timedDataRepo = timedDataRepo,
                     adviceRepo = adviceRepo,
-                    debugPrefs = debugPrefs,
-                    devRepo = devRepo,
                     backupManager = backupManager,
                     autoBackupManager = autoBackupManager,
                     gdriveManager = gdriveManager
@@ -389,8 +379,6 @@ private fun TailApp(
     subtypeDataRepo: SubtypeDataRepository,
     timedDataRepo: TimedDataRepository,
     adviceRepo: AdviceRepository,
-    debugPrefs: DebugPreferences,
-    devRepo: DevRepository,
     backupManager: BackupManager,
     autoBackupManager: AutoBackupManager,
     gdriveManager: GoogleDriveManager
@@ -419,13 +407,9 @@ private fun TailApp(
     // hook can (re)trigger it on every foreground entry.
     var experimentFlash by remember { mutableStateOf<ExperimentStatus?>(null) }
 
-    // Track current route for the debug bubble
+    // The screen showing now, for the deep links below.
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
-    // ...and published for the side key, which opens the dev popup for Tail's
-    // own screen when the bubble is not the way in.
-    SideEffect { DevRoute.current = currentRoute }
-    DisposableEffect(Unit) { onDispose { DevRoute.current = null } }
 
     // Deep links from system overlays (e.g. the floating bubble's chess menu):
     // navigate straight to the requested route. Handles both the launch intent
@@ -626,7 +610,6 @@ private fun TailApp(
                 SettingsScreen(
                     viewModel = viewModel,
                     adviceViewModel = adviceViewModel,
-                    debugPrefs = debugPrefs,
                     backupManager = backupManager,
                     autoBackupManager = autoBackupManager,
                     gdriveManager = gdriveManager,
@@ -662,13 +645,6 @@ private fun TailApp(
                 )
             }
         }
-
-        // Debug bubble overlay — shown on top of all screens when enabled
-        DebugBubbleOverlay(
-            currentRoute = currentRoute,
-            debugPrefs = debugPrefs,
-            devRepo = devRepo
-        )
 
         // TailCue experiment reminder flash — above everything, incl. the bubble
         ExperimentFlashOverlay(

@@ -45,6 +45,21 @@ private val LightColorScheme = lightColorScheme(
     */
 )
 
+/**
+ * Neutral "dark steel" container tones for the dark scheme. Material's own
+ * containers (AlertDialog sheets, text fields, menus, snackbars) otherwise
+ * come out as wallpaper-tinted greys that clash with the hand-built charcoal
+ * panels; these line every Material container up with them, so a stock
+ * dialog and a custom one sit on the same sheet.
+ */
+private fun androidx.compose.material3.ColorScheme.withSteelContainers() = copy(
+    surfaceContainerLowest = TrueBlack,
+    surfaceContainerLow = Color(0xFF0F0F11),
+    surfaceContainer = Color(0xFF17171A),
+    surfaceContainerHigh = Color(0xFF1E1E21),
+    surfaceContainerHighest = Color(0xFF27272B)
+)
+
 @Composable
 fun TailTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
@@ -57,10 +72,11 @@ fun TailTheme(
             val context = LocalContext.current
             val scheme =
                 if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-            if (darkTheme) scheme.copy(background = TrueBlack, surface = TrueBlack) else scheme
+            if (darkTheme) scheme.copy(background = TrueBlack, surface = TrueBlack).withSteelContainers()
+            else scheme
         }
 
-        darkTheme -> DarkColorScheme
+        darkTheme -> DarkColorScheme.withSteelContainers()
         else -> LightColorScheme
     }
 

@@ -48,6 +48,7 @@ import com.example.tail.data.parseHabitLink
 import com.example.tail.data.splitPastedLinks
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.example.tail.ui.theme.tailPanel
 
 // ── Link association (edit mode) ─────────────────────────────────────────
 // The sibling of the "📱 App Association" section: an ordered list of links
@@ -282,7 +283,7 @@ internal fun AddLinkDialog(
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
-                .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                .tailPanel()
                 .padding(20.dp)
         ) {
             Text(

@@ -111,8 +111,6 @@ import com.example.tail.data.WallpaperTarget
 import com.example.tail.data.backup.AutoBackupManager
 import com.example.tail.data.backup.BackupManager
 import com.example.tail.data.backup.GoogleDriveManager
-import com.example.tail.data.debug.DebugPreferences
-import com.example.tail.data.debug.DevRepository
 import com.example.tail.ui.viewmodel.saveAiIconSettings
 import com.example.tail.ui.viewmodel.setChessReadinessVersion
 import com.example.tail.ui.viewmodel.saveBridgeSettings
@@ -254,7 +252,6 @@ private fun settingsGrayscaleScheme(): ColorScheme {
 fun SettingsScreen(
     viewModel: HabitViewModel,
     adviceViewModel: AdviceViewModel,
-    debugPrefs: DebugPreferences,
     backupManager: BackupManager,
     autoBackupManager: AutoBackupManager,
     gdriveManager: GoogleDriveManager,
@@ -263,7 +260,6 @@ fun SettingsScreen(
     onNavigateToChessReadinessStats: () -> Unit = {}
 ) {
     val settings by viewModel.settings.collectAsState()
-    val debugSnapshot by debugPrefs.snapshot.collectAsState()
     val context = LocalContext.current
 
     // AI Assistant chat popup — opened via the 🤖 button in the top bar.
@@ -468,7 +464,7 @@ fun SettingsScreen(
             item {
                 SettingsCategory(
                     title = "Overlays & Tools",
-                    summary = "Stats overlay · floating bubble · timer end sound · debug mode",
+                    summary = "Stats overlay · floating bubble · timer end sound",
                     icon = Icons.Filled.Layers,
                     accent = BorderYellow
                 ) {
@@ -481,16 +477,6 @@ fun SettingsScreen(
                     TierBarWidgetSettingsSection(
                         context = context,
                         habitScreens = settings.habitScreens
-                    )
-                    SettingsSubSectionDivider()
-                    DebugModeCard(
-                        debugModeEnabled = debugSnapshot.debugModeEnabled,
-                        onToggleDebugMode = { debugPrefs.debugModeEnabled = it }
-                    )
-                    SettingsSubSectionDivider()
-                    DevSideKeyCard(
-                        debugPrefs = debugPrefs,
-                        devRepo = DevRepository.get(context)
                     )
                 }
             }
@@ -3730,51 +3716,4 @@ private fun HabitPickerDialog(
             Button(onClick = onDismiss) { Text("Cancel") }
         }
     )
-}
-
-// ── Debug Mode card ──────────────────────────────────────────────────────────
-
-private val DebugGray = Color(0xFF666666)
-
-@Composable
-private fun DebugModeCard(
-    debugModeEnabled: Boolean,
-    onToggleDebugMode: (Boolean) -> Unit
-) {
-    Column(
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Text("🐛 Debug Mode", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-        Text(
-            "Show a floating bubble on every screen. Tap it to log bugs, features, or notes " +
-                "with the current screen's source file info, then submit them: the laptop runs " +
-                "them as one OpenCode job and installs the result on this phone.",
-            fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-
-        // Enable toggle
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Enable Debug Bubble", style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    if (debugModeEnabled) "Bubble is visible" else "Bubble is hidden",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (debugModeEnabled) DebugGray else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Switch(
-                checked = debugModeEnabled,
-                onCheckedChange = onToggleDebugMode,
-                colors = SwitchDefaults.colors(
-                    checkedTrackColor = DebugGray,
-                    checkedThumbColor = Color.White
-                )
-            )
-        }
-    }
 }

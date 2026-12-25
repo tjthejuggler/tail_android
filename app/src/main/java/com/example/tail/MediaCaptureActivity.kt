@@ -89,7 +89,6 @@ import com.example.tail.data.meal.Macronutrients
 import com.example.tail.data.meal.MealLog
 import com.example.tail.data.meal.MealLogRepository
 import com.example.tail.data.meal.QcDiag
-import com.example.tail.ui.dev.DevSideKey
 import com.example.tail.data.meal.VisionClassification
 import com.example.tail.data.meal.VisionConfig
 import com.example.tail.data.meal.VisionHabitExecutor
@@ -322,10 +321,6 @@ class MediaCaptureActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        // The side key, held in one of the user's own apps: the dev popup opens
-        // instead, and this screen never starts. Quick Capture everywhere else.
-        if (DevSideKey.redirect(this, intent)) return
 
         setShowWhenLocked(true)
         setTurnScreenOn(true)

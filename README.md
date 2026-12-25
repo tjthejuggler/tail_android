@@ -1,6 +1,16 @@
 # Tail — Habit Tracker Android App
 
-**Last updated:** 2026-12-24T04:37Z
+**Last updated:** 2026-12-25T16:30Z
+
+## 2026-12-25 — Pop-ups share one look: dark steel sheet, lit top edge, accent-tinted buttons
+
+- **The kit.** `ui/theme/Surfaces.kt`: `tailPanel()` (dialog sheet: top-to-bottom charcoal gradient, bevel border lit at the top, a faint accent glow and hairline along the top edge), `tailWell()` (the sunken pocket a wheel picker sits in), `tailChip()`, `TailAccentButton`, `TailDialogTitle`, `TailFieldLabel`, `TailValueRow`.
+- **The stopwatch "Log session" popup** (`TimerSessionDialog`, the one the bubble timer opens): the minutes and end time are now labelled rows with the current value in a tappable amber chip, the wheels open in recessed wells, sections are split by fading accent dividers, Save is a raised amber button. Same fields, same Save-enabled rule.
+- **Everywhere the flat `#1E1E1E` dialog box was used** (rename, add habit, set count, note, delete, 1-max, point ranges, increment amounts, text-input settings, share sheets, widget note) it is now the same panel; the wheel wells in the share/text-input dialogs use `tailWell`. The map dialogs use the neutral panel (no accent glow).
+- **Buttons.** In `HabitGridDialogs` and the timer-length dialog the dull flat brown/green/purple/red buttons are `TailAccentButton`, tinted from the accent colour their label already used; disabled state is the same grey for all of them.
+- **Material's own containers** (AlertDialog sheets, text fields, menus, snackbars) are pinned to neutral dark-steel tones in the dark scheme (`withSteelContainers` in `Theme.kt`) instead of wallpaper-tinted greys, so a stock dialog sits on the same sheet as a custom one.
+- **Not touched.** The grid, toasts, flashes, the stats screens and the map's own styling. `./gradlew installDebug` passes. Not committed; it sits in the working tree beside the OCDroid move.
+
 
 ## 2026-12-24 — PC widget squares are coloured from the Tail Bridge, not Syncthing
 - **What changed.** The PC bubble painted its squares from the Syncthing-synced `habitsdb.txt`. Syncthing on the phone stopped after a reboot on 2026-12-22 and the squares stayed red for two days while PC sessions were still applied and acked. The phone now pushes today's raw values itself: new [`PcTodaySnapshot.kt`](core-data/src/main/java/com/example/tail/data/bridge/PcTodaySnapshot.kt) POSTs `pc_widget/today` with the widget habits' own slots plus their `minutes:` / `secondary_value*` slots.

@@ -31,6 +31,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.tail.ui.viewmodel.HabitViewModel
 import com.example.tail.ui.viewmodel.setHabitCountdownLength
+import com.example.tail.ui.theme.TailAccentButton
+import com.example.tail.ui.theme.TailDialogTitle
+import com.example.tail.ui.theme.TailSurfaces
+import com.example.tail.ui.theme.tailChip
+import com.example.tail.ui.theme.tailPanel
 
 /**
  * First-tap length dialog of the "Habit Timer" (countdown) type — opened when
@@ -61,22 +66,15 @@ fun HabitTimerLengthDialog(
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
-                .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                .tailPanel()
                 .padding(20.dp)
         ) {
-            Text(
-                text = habitName,
-                color = Color(0xFFFFD700),
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold
+            TailDialogTitle(
+                title = habitName,
+                accent = TailSurfaces.Gold,
+                subtitle = "\u23f1 Start a timer \u00b7 how long?"
             )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = "⏲ Start a timer — how long?",
-                color = Color(0xFF888888),
-                fontSize = 11.sp
-            )
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             CountdownLengthFields(
                 hours = hours,
@@ -87,14 +85,21 @@ fun HabitTimerLengthDialog(
                 onSecondsChange = { seconds = it }
             )
             Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = chosen?.let { "Timer length — ${formatCountdownRemaining(it * 1_000L)}" }
-                    ?: "Enter a length (hours, minutes or seconds)",
-                color = if (chosen != null) Color(0xFFFFAA00) else Color(0xFF888888),
-                fontSize = 10.sp
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = chosen?.let { "Timer length \u00b7 ${formatCountdownRemaining(it * 1_000L)}" }
+                        ?: "Enter a length (hours, minutes or seconds)",
+                    color = if (chosen != null) TailSurfaces.Amber else Color(0xFF888888),
+                    fontSize = 11.sp,
+                    fontWeight = if (chosen != null) FontWeight.SemiBold else FontWeight.Normal,
+                    letterSpacing = 0.3.sp,
+                    modifier = Modifier.tailChip(TailSurfaces.Amber).padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(14.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
@@ -104,18 +109,13 @@ fun HabitTimerLengthDialog(
                     Text("Cancel", color = Color(0xFF888888))
                 }
                 Spacer(modifier = Modifier.width(4.dp))
-                Button(
+                TailAccentButton(
                     onClick = { chosen?.let(onStart) },
                     enabled = chosen != null,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF5A3A00),
-                        disabledContainerColor = Color(0xFF2A2A2A)
-                    )
+                    accent = Color(0xFFFFAA00)
                 ) {
                     Text(
-                        "Start",
-                        color = if (chosen != null) Color(0xFFFFAA00) else Color(0xFF777777)
-                    )
+                        "Start")
                 }
             }
         }

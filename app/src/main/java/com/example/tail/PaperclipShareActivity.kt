@@ -40,6 +40,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.time.Instant
+import com.example.tail.ui.theme.tailPanel
+import com.example.tail.ui.theme.tailWell
 
 /**
  * Transparent trampoline activity for the paperclip_journals AI-takeover
@@ -166,7 +168,7 @@ class PaperclipShareActivity : ComponentActivity() {
         Dialog(onDismissRequest = { if (!sending) onDismiss() }) {
             Column(
                 modifier = Modifier
-                    .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                    .tailPanel()
                     .padding(20.dp)
             ) {
                 Text(
@@ -200,7 +202,7 @@ class PaperclipShareActivity : ComponentActivity() {
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFF111111), RoundedCornerShape(6.dp))
+                        .tailWell()
                         .padding(8.dp)
                 )
 

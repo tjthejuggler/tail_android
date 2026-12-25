@@ -17,7 +17,6 @@ import com.example.tail.data.TextInputRepository
 import com.example.tail.data.TimedDataRepository
 import com.example.tail.data.TimedEntry
 import com.example.tail.data.debug.DebugPreferences
-import com.example.tail.data.debug.DevItemJson
 import com.google.gson.GsonBuilder
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
@@ -80,7 +79,7 @@ data class HabitRestorePreview(
  *   1. App settings (DataStore "tail_settings")
  *   2. Advice banner items (DataStore "tail_advice")
  *   3. Location data (SharedPrefs "tail_location_prefs")
- *   4. Debug-mode prefs + saved notes (SharedPrefs "tail_debug_prefs")
+ *   4. Debug prefs (SharedPrefs "tail_debug_prefs": the assist actions' folder)
  *   5. Habits database (the habitsdb.txt JSON via the user's SAF URI)
  *   6. Habit timestamps (internal file `habit_timestamps.json`)
  *   7. AI-generated icons (internal dir `ai_icons/` — bytes embedded as base64)
@@ -90,10 +89,9 @@ data class HabitRestorePreview(
  *   9. Voice-note markdown content
  *  10. Meal logs + captured meal photos (internal `meal_logs/`, `meal_images/`)
  *  11. Vision-processing queue (`vision_queue.json`) so pending captures survive
- *  12. `debug_tail.json` (submitted debug-notes archive)
- *  13. Extra SharedPreferences stores with user data (chess readiness
+ *  12. Extra SharedPreferences stores with user data (chess readiness
  *      history/ATH, chess phase-2 audits/ACC history)
- *  14. EVERY AppSettings field (2026-08 audit: previously ~50 fields —
+ *  13. EVERY AppSettings field (2026-08 audit: previously ~50 fields —
  *      sharable-text, secondary values, custom amounts, map stats, Garmin,
  *      GitHub, Bridge, OMDb, point ranges, graph metrics, habit notes,
  *      roll-forward, meal engine, app links, long-press actions, widget
@@ -128,7 +126,7 @@ class BackupManager(
     private val textInputRepo: TextInputRepository,
     private val subtypeDataRepo: SubtypeDataRepository,
     private val timedDataRepo: TimedDataRepository,
-    private val debugPrefs: DebugPreferences
+    private val debugPrefs: DebugPreferences = DebugPreferences(context)
 ) {
     private val gson = GsonBuilder()
         .serializeNulls()
@@ -295,7 +293,7 @@ class BackupManager(
     private val INTERNAL_FILES_EXCLUDE = setOf(
         // dedicated backup sections
         "habit_timestamps.json", "habit_timestamp_minutes.json",
-        "vision_queue.json", "debug_tail.json",
+        "vision_queue.json",
         // caches / re-fetchable (see class KDoc "deliberately NOT backed up")
         "movie_cache.json", "imdb_ratings_cache.json",
         // transient state
@@ -351,14 +349,7 @@ class BackupManager(
     }
 
     private fun readDebugSection(): DebugSection = DebugSection(
-        debugModeEnabled = debugPrefs.debugModeEnabled,
-        debugFileDirUri = debugPrefs.debugFileDirUri,
-        devItemsJson = DevItemJson.encode(debugPrefs.loadDevItems()),
-        devSideKeyEnabled = debugPrefs.devSideKeyEnabled,
-        devJobsOnServer = debugPrefs.devJobsOnServer,
-        devIgnoredApps = debugPrefs.ignoredApps.sorted(),
-        savedNotes = emptyList(),
-        debugTailJson = readInternalFileText("debug_tail.json")
+        debugFileDirUri = debugPrefs.debugFileDirUri
     )
 
     /** Reads a text file from [context.filesDir], or null if missing/unreadable. */
@@ -1077,34 +1068,7 @@ class BackupManager(
     }
 
     private fun applyDebug(d: DebugSection) {
-        debugPrefs.debugModeEnabled = d.debugModeEnabled
         debugPrefs.debugFileDirUri = d.debugFileDirUri
-        debugPrefs.devSideKeyEnabled = d.devSideKeyEnabled ?: true
-        debugPrefs.devJobsOnServer = d.devJobsOnServer ?: true
-        d.devIgnoredApps?.let { debugPrefs.ignoredApps = it.toSet() }
-        // The popup's items as it wrote them. A backup from before the popup
-        // has the older "saved notes" instead; those come back as drafts for
-        // Tail. (Gson leaves what a backup lacks as null, whatever the Kotlin
-        // default says — hence the nullable types and orEmpty here.)
-        val items = d.devItemsJson?.takeIf { it.isNotBlank() }?.let(DevItemJson::decode).orEmpty()
-            .ifEmpty {
-                d.savedNotes.orEmpty().mapNotNull { sn ->
-                    DevItemJson.fromLegacyNote(
-                        id = sn.id, timestamp = sn.timestamp, screenRoute = sn.screenRoute,
-                        screenLabel = sn.screenLabel, sourceFile = sn.sourceFile,
-                        sourceFunctions = sn.sourceFunctions, noteType = sn.noteType, noteText = sn.noteText
-                    )
-                }
-            }
-        debugPrefs.saveDevItems(items)
-        debugPrefs.refresh()
-        d.debugTailJson?.let { json ->
-            try {
-                File(context.filesDir, "debug_tail.json").writeText(json)
-            } catch (e: Exception) {
-                Log.w(TAG, "debug_tail.json write failed: ${e.message}")
-            }
-        }
     }
 
     /** Restores meal logs (raw JSON) and meal photos (base64 → bytes). */

@@ -41,6 +41,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import com.example.tail.ui.theme.tailPanel
 
 /**
  * Transparent trampoline activity launched by the lock-screen habit widget's
@@ -85,7 +86,7 @@ class WidgetNoteActivity : ComponentActivity() {
         Dialog(onDismissRequest = onDismiss) {
             Column(
                 modifier = Modifier
-                    .background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp))
+                    .tailPanel()
                     .padding(20.dp)
             ) {
                 // ── Title ───────────────────────────────────────────────
