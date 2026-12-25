@@ -108,17 +108,34 @@ class TileVariationTest {
     fun `a crop's tile mapping is the inverse of what the grid draws`() {
         val v = texturedTileVariation("Pushups", banded)
         val s = v.coverScale()
+        // The square's centre: shifted, un-rotated, un-zoomed, un-mirrored.
+        val (sx, sy) = v.centreShift(1f, 1f)
         val r = Math.toRadians(v.rotationDeg.toDouble())
         val cr = cos(r).toFloat()
         val sr = sin(r).toFloat()
-        val cx = v.offsetX * (s - 1f) / 2f
-        val cy = v.offsetY * (s - 1f) / 2f
         val fx = if (v.flipX) -1f else 1f
         val fy = if (v.flipY) -1f else 1f
         val (u, w) = v.tilePoint(0.5f, 0.5f)
-        // The square's centre: shifted, un-rotated, un-zoomed, un-mirrored.
-        assertEquals(0.5f + fx * (-cx * cr + -cy * sr) / s, u, 0.001f)
-        assertEquals(0.5f + fy * (cx * sr + -cy * cr) / s, w, 0.001f)
+        assertEquals(0.5f + fx * (-sx * cr + -sy * sr) / s, u, 0.001f)
+        assertEquals(0.5f + fy * (sx * sr + -sy * cr) / s, w, 0.001f)
+    }
+
+    @Test
+    fun `the texture covers every point of square, wide and tall squares - no gaps`() {
+        val artwork = TileVariation(1.1f, 15f, 0f, 0f, false, false, 0.85f)
+        val aspects = listOf(1f, 1.3f, 2f, 3.5f, 6f, 12f, 0.7f, 0.5f, 0.25f)
+        names.take(120).forEach { habit ->
+            val v = texturedTileVariation(habit, banded)
+            val g = grainVariationFor(habit, v)
+            aspects.forEach { a ->
+                for (i in 0..10) for (j in 0..10) {
+                    val (u, w) = v.tilePoint(i / 10f, j / 10f, a)
+                    val (gu, gw) = g.tilePoint(i / 10f, j / 10f, a)
+                    assertTrue("$habit aspect $a at ($i,$j): $u,$w", u in 0f..1.0001f && w in 0f..1.0001f)
+                    assertTrue("$habit grain aspect $a at ($i,$j): $gu,$gw", gu in 0f..1.0001f && gw in 0f..1.0001f)
+                }
+            }
+        }
     }
 
     /** The real artwork in res/drawable, when the test runs from the app module. */

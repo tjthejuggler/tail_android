@@ -42,22 +42,51 @@ data class TileVariation(
     val flipY: Boolean,
     val alpha: Float
 ) {
-    /** Total scale a square tile needs to still cover the square after rotation. */
-    fun coverScale(): Float {
+    /**
+     * Scale the tile needs to still fully cover a rect of shape [aspect]
+     * (width / height, 1 = square) after rotation — a rotated wide, short
+     * rect needs far more cover than a square does, or its corners open up.
+     */
+    fun coverScale(aspect: Float = 1f): Float {
         val rad = Math.toRadians(rotationDeg.toDouble())
-        return zoom * (abs(cos(rad)).toFloat() + abs(sin(rad)).toFloat())
+        val c = abs(cos(rad)).toFloat()
+        val sn = abs(sin(rad)).toFloat()
+        val a = aspect.coerceAtLeast(0.05f)
+        return zoom * maxOf(c + sn / a, sn * a + c)
     }
 
     /**
-     * Where crop point [u], [v] (0..1 across the square) lands on the tile.
-     * Inverse of the transform the grid draws: shift the centre, un-rotate,
-     * un-zoom, un-mirror. Result may sit outside 0..1 on overhang.
+     * Centre shift (x, y, in px) of the tile over a rect of [width] ×
+     * [height]: the offset fractions scaled to the largest shift that still
+     * keeps every corner covered AFTER rotation. A tilted tile has far less
+     * room than a straight one (none at all without zoom), so this is what
+     * stops a corner opening up.
      */
-    fun tilePoint(u: Float, v: Float): Pair<Float, Float> {
-        val s = coverScale()
-        val slack = (s - 1f) / 2f
-        val px = u - 0.5f - offsetX * slack
-        val py = v - 0.5f - offsetY * slack
+    fun centreShift(width: Float, height: Float): Pair<Float, Float> {
+        val rad = Math.toRadians(rotationDeg.toDouble())
+        val c = abs(cos(rad)).toFloat()
+        val sn = abs(sin(rad)).toFloat()
+        val s = coverScale(width / height.coerceAtLeast(0.5f))
+        // Room left inside the tile, in the tile's own (un-rotated) axes.
+        val slackX = (s * width - (c * width + sn * height)) / 2f
+        val slackY = (s * height - (sn * width + c * height)) / 2f
+        // |c·tx| + |sn·ty| ≤ (c + sn)·m must stay within BOTH slacks.
+        val m = minOf(slackX, slackY).coerceAtLeast(0f) / (c + sn).coerceAtLeast(1e-4f)
+        return offsetX * m to offsetY * m
+    }
+
+    /**
+     * Where crop point [u], [v] (0..1 across the rect, of shape [aspect])
+     * lands on the tile. Inverse of the transform the grid draws: shift the
+     * centre, un-rotate, un-zoom, un-mirror. Result may sit outside 0..1 on
+     * overhang.
+     */
+    fun tilePoint(u: Float, v: Float, aspect: Float = 1f): Pair<Float, Float> {
+        val a = aspect.coerceAtLeast(0.05f)
+        val (sx, sy) = centreShift(a, 1f)
+        val s = coverScale(a)
+        val px = u - 0.5f - sx / a
+        val py = v - 0.5f - sy
         val rad = Math.toRadians(rotationDeg.toDouble())
         val c = cos(rad).toFloat()
         val sn = sin(rad).toFloat()
@@ -202,14 +231,13 @@ fun DrawScope.drawTileCrop(
     blendMode: BlendMode = BlendMode.SrcOver,
     filterQuality: FilterQuality = FilterQuality.Low
 ) {
-    val s = variation.coverScale()
+    val aspect = width / height.coerceAtLeast(0.5f)
+    val s = variation.coverScale(aspect)
     val dw = width * s
     val dh = height * s
+    val (sx, sy) = variation.centreShift(width, height)
     withTransform({
-        translate(
-            left + width / 2f + variation.offsetX * (dw - width) / 2f,
-            top + height / 2f + variation.offsetY * (dh - height) / 2f
-        )
+        translate(left + width / 2f + sx, top + height / 2f + sy)
         rotate(degrees = variation.rotationDeg)
         scale(
             scaleX = if (variation.flipX) -1f else 1f,
