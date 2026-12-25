@@ -1,6 +1,20 @@
 # Tail — Habit Tracker Android App
 
-**Last updated:** 2026-12-25T20:30Z
+**Last updated:** 2026-12-25T22:00Z
+
+## 2026-12-25T22:00Z — Sleep-type popup restyled in the app's steel-panel look
+
+- **What changed.** The 😴 sleep-time and 🌅 wake-time popups were flat grey Material dialogs with hand-picked colours. [`ui/common/SleepDialogs.kt`](app/src/main/java/com/example/tail/ui/common/SleepDialogs.kt) now uses the same surface kit as the other popups ([`ui/theme/Surfaces.kt`](app/src/main/java/com/example/tail/ui/theme/Surfaces.kt)): a raised steel panel with bevel border and lit top edge, indigo tint for sleep and amber for wake, an accent title with a subtitle line, and Cancel / Save in the accent button style.
+- **Sections.** Each block is a labelled recessed well separated by fading accent dividers: bed / wake times (the "+ Add" and "✕" controls are chips), room temperature (field plus quick-value chips), sleep conditions (chips replace the checkbox list), night survey, and a 1–10 quality strip of ten cells (tap the current cell to clear) in place of the number wheel.
+- **Unchanged.** What is saved and when: fresh state on every open, appended bed / wake times, optional survey answers.
+
+## 2026-12-25T21:00Z — Habit Timer end alert is now a per-habit edit-mode option: Default alert / None / length-scaled MP3
+
+- **Moved.** The global Settings → Overlays & Tools "⏲ Timer end sound" menu is gone ([`HabitTimerSettingsSection.kt`] deleted; its `habit_countdown_finish_sound` key is no longer read). The choice now lives in edit mode under the ⏲ Habit Timer switch, below the length fields, as **When it ends** ([`ui/timer/CountdownAlertOptions.kt`](app/src/main/java/com/example/tail/ui/timer/CountdownAlertOptions.kt)): **Default alert** (the existing `skibidi_alert.mp3`, in full — the default for every habit), **None**, or **MP3**. Picking one previews it.
+- **MP3.** Plays from the start of a file for a share proportional to the timer: 1 minute of timer = the exact length of the built-in alert, **1664.059 ms** (`COUNTDOWN_ALERT_CLIP_MILLIS`), so `play_ms = seconds / 60 × 1664.059` ([`countdownMp3PlayMillis`](app/src/main/java/com/example/tail/ui/timer/CountdownTimerLogic.kt)): 10 min → 16.6 s, 30 s → 0.83 s. The bundled default file is `HibidiSkibidi.mp3` (81.6 s) → [`res/raw/hibidi_skibidi.mp3`](app/src/main/res/raw/hibidi_skibidi.mp3); **Choose MP3…** picks a personal one through the system picker (persisted read grant), **Use default MP3** returns to the bundled one. A file shorter than its share just ends early; an unreadable custom file falls back to the default.
+- **Data.** Per habit: `habitCountdownAlerts` (`habit_countdown_alerts`, enum name) and `habitCountdownMp3Uris` (`habit_countdown_mp3_uris`, content URI). Re-keyed on habit rename and included in backup/restore like the other per-habit file-URI maps (a restored URI without its grant plays the default MP3).
+- **Playback.** [`CountdownFinishSound.kt`](app/src/main/java/com/example/tail/ui/timer/CountdownFinishSound.kt): one `MediaPlayer`, MEDIA stream; an MP3 share is cut off by a timed stop, and a new alert replaces one still playing. `FloatingBubbleService.finishCountdown` passes the habit and the run's length.
+- **Verified.** See the build log line below.
 
 ## 2026-12-25T10:30Z — Use Widget: a per-habit "Auto Start" toggle that starts the timer when the trigger app opens
 

@@ -2,8 +2,6 @@ package com.example.tail.ui.common
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -13,13 +11,24 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.example.tail.data.Habit
 import com.example.tail.data.health.SleepRecord
+import com.example.tail.ui.theme.TailAccentButton
+import com.example.tail.ui.theme.TailDialogTitle
+import com.example.tail.ui.theme.TailFieldLabel
+import com.example.tail.ui.theme.TailSurfaces
+import com.example.tail.ui.theme.tailChip
+import com.example.tail.ui.theme.tailPanel
+import com.example.tail.ui.theme.tailWell
 import com.example.tail.ui.viewmodel.HabitViewModel
 import com.example.tail.ui.viewmodel.loadSleepConditionsHistory
 import com.example.tail.ui.viewmodel.loadSleepRecord
@@ -33,8 +42,12 @@ import java.time.LocalTime
  *  wheel to "now". */
 private fun nowMinutesOfDay(): Int = LocalTime.now().let { it.hour * 60 + it.minute }
 
-/** Wake-quality wheel items — a 1–10 scale (replaces the old 1–5 stars). */
-private val QUALITY_ITEMS: List<String> = (1..10).map { it.toString() }
+/** Palette of the two sleep dialogs (indigo night, amber morning). */
+private val SleepAccent = Color(0xFF9FA8FF)
+private val WakeAccent = Color(0xFFFFB74D)
+
+/** Tint of an unselected chip on the steel panel. */
+private val ChipIdle = Color(0xFF5C5C6A)
 
 /** Holder for the sleep-suite dialog state — kept out of HabitGridScreen so
  *  the grid composable stays under the JVM 64KB method-size limit. */
@@ -98,41 +111,6 @@ internal fun SleepDialogRenderer(
 }
 
 /**
- * Shared dialog scaffold for both sleep-suite dialogs: dark themed AlertDialog
- * with the habit name + variant emoji in the title and Cancel/Save buttons.
- */
-@Composable
-private fun SleepDialogScaffold(
-    title: String,
-    saveEnabled: Boolean,
-    saveLabel: String,
-    onSave: () -> Unit,
-    onDismiss: () -> Unit,
-    content: @Composable ColumnScope.() -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(text = title, fontSize = 16.sp) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                content()
-            }
-        },
-        confirmButton = {
-            Button(onClick = onSave, enabled = saveEnabled) {
-                Text(saveLabel, fontSize = 13.sp)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        }
-    )
-}
-
-/**
  * Host composable that picks the right sleep dialog for the tapped habit's
  * variant and dispatches saves through [viewModel]. Extracted from
  * HabitGridScreen so the grid composable stays under the JVM method-size
@@ -193,20 +171,161 @@ internal fun SleepDialogHost(
     }
 }
 
+// ── House-style building blocks ──────────────────────────────────────────────
+
+/**
+ * Shared dialog body for both sleep-suite dialogs: the app's raised steel
+ * panel (bevel border, lit top edge, accent tint) with the title block, a
+ * scrollable list of [SleepSection]s and Cancel / Save in the accent family.
+ */
+@Composable
+private fun SleepDialogScaffold(
+    emoji: String,
+    habitName: String,
+    accent: Color,
+    subtitle: String,
+    onSave: () -> Unit,
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .shadow(16.dp, TailSurfaces.PanelShape, clip = false, ambientColor = Color.Black.copy(alpha = 0.6f))
+                .tailPanel(accent)
+                .padding(horizontal = 16.dp, vertical = 18.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                TailDialogTitle(title = "$emoji $habitName", accent = accent, subtitle = subtitle)
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                content()
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+            SleepSectionDivider(accent)
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel", color = TailSurfaces.TextSecondary)
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                TailAccentButton(onClick = onSave, accent = accent) {
+                    Text("Save", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * One distinct part of the dialog: an accent-barred label over a recessed
+ * well that holds the section's controls, so each block reads as its own
+ * pocket in the sheet.
+ */
+@Composable
+private fun SleepSection(
+    label: String,
+    accent: Color,
+    trailing: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            TailFieldLabel(text = label, accent = accent, modifier = Modifier.weight(1f))
+            trailing?.invoke()
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(TailSurfaces.WellShape)
+                .tailWell(accent, edgeAlpha = 0.45f)
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            content()
+        }
+    }
+}
+
+/** Thin accent line fading out toward both edges, between sections. */
+@Composable
+private fun SleepSectionDivider(accent: Color) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(1.dp)
+            .background(
+                Brush.horizontalGradient(
+                    listOf(accent.copy(alpha = 0f), accent.copy(alpha = 0.4f), accent.copy(alpha = 0f))
+                )
+            )
+    )
+}
+
+/** Small tappable chip: accent-lit when [selected], dull steel otherwise. */
+@Composable
+private fun SleepChip(
+    text: String,
+    selected: Boolean,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tint = if (selected) accent else ChipIdle
+    Box(
+        modifier = modifier
+            .tailChip(tint)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            color = if (selected) accent else TailSurfaces.TextSecondary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+/** Text-field colours that match the panel: accent focus ring, light text. */
+@Composable
+private fun sleepFieldColors(accent: Color) = OutlinedTextFieldDefaults.colors(
+    focusedTextColor = TailSurfaces.TextPrimary,
+    unfocusedTextColor = TailSurfaces.TextPrimary,
+    focusedBorderColor = accent,
+    unfocusedBorderColor = Color(0xFF4A4A54),
+    focusedLabelColor = accent,
+    unfocusedLabelColor = TailSurfaces.TextSecondary,
+    cursorColor = accent,
+    focusedPlaceholderColor = TailSurfaces.TextFaint,
+    unfocusedPlaceholderColor = TailSurfaces.TextFaint
+)
+
 /**
  * SLEEP-TIME variant dialog.
  *
  * - Bed times: ANY NUMBER of [TimeWheelPicker]s (start with one, pre-set to
- *   the current wall-clock time when the dialog opens — or the earlier
- *   entries' times when re-editing the same night); "+ Add" appends another
- *   wheel for naps / split nights, and every wheel but the last can be
- *   removed.
+ *   the current wall-clock time when the dialog opens); "+ Add" appends
+ *   another wheel for naps / split nights, and every wheel but the last can
+ *   be removed.
  * - Room temperature: numeric text field (°C, one decimal allowed) with
- *   quick chips for common values and a "—" clear chip.
- * - Sleep conditions: a text field with an Add button feeding a CHECKBOX
+ *   quick chips for common values and a "clear" chip.
+ * - Sleep conditions: a text field with an Add chip feeding a CHECKBOX
  *   list that combines everything added in this session with every
  *   conditions string ever used on past nights ([options], most recent
- *   first) — any number of entries can be selected; the selected items are
+ *   first); any number of entries can be selected; the selected items are
  *   saved comma-joined (none selected clears the stored conditions).
  *
  * [existing] pre-fills the dialog from an earlier same-night entry.
@@ -219,7 +338,7 @@ fun SleepTimeDialog(
     onSave: (bedTimes: List<Int>, tempTenths: Int?, conditions: String?) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val accent = Color(0xFF9FA8FF) // soft indigo — sleep palette
+    val accent = SleepAccent
     // The dialog is FRESH on every open: one bed wheel at the current time,
     // blank temperature and no pre-selected conditions — saved entries are
     // APPENDED to the day's stored list, and blank temp/conditions keep the
@@ -240,9 +359,10 @@ fun SleepTimeDialog(
         ?.let { (it * 10).toInt().takeIf { t -> t in -400..600 } } // −40..60 °C sanity
 
     SleepDialogScaffold(
-        title = "😴 $habitName",
-        saveEnabled = true,
-        saveLabel = "Save",
+        emoji = "😴",
+        habitName = habitName,
+        accent = accent,
+        subtitle = "Sleep time · tonight's conditions",
         onSave = {
             val conditions = allCondOptions.filter { it in selectedConds }
                 .joinToString(", ")
@@ -251,94 +371,86 @@ fun SleepTimeDialog(
         },
         onDismiss = onDismiss
     ) {
-        MultiTimeWheelList(
-            label = "Bed time${if (bedTimes.size > 1) "s" else ""}",
-            times = bedTimes,
-            accent = accent,
-            onChange = { i, t -> bedTimes = bedTimes.toMutableList().also { it[i] = t } },
-            onRemove = { i -> bedTimes = bedTimes.filterIndexed { idx, _ -> idx != i } },
-            onAdd = { bedTimes = bedTimes + nowMinutesOfDay() }
-        )
-
-        HorizontalDivider(color = Color(0xFF333344), thickness = 0.5.dp)
-
-        // ── Room temperature ──
-        Text("Room temperature (°C)", color = Color(0xFF888888), fontSize = 11.sp)
-        OutlinedTextField(
-            value = tempText,
-            onValueChange = { v ->
-                tempText = v.filter { it.isDigit() || it == '.' || it == ',' }.take(5)
-            },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            placeholder = { Text("e.g. 19.5", fontSize = 12.sp, color = Color(0xFF555566)) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            listOf("17", "18", "19", "20", "21").forEach { t ->
-                val isActive = tempText == t
-                Text(
-                    text = t,
-                    color = if (isActive) Color(0xFF000000) else accent,
-                    fontSize = 11.sp,
-                    modifier = Modifier
-                        .background(
-                            if (isActive) accent else Color(0xFF1A1A2E),
-                            RoundedCornerShape(8.dp)
+        SleepSection(label = "Bed times", accent = accent, trailing = {
+            SleepChip(text = "+ Add", selected = true, accent = accent, onClick = { bedTimes = bedTimes + nowMinutesOfDay() })
+        }) {
+            bedTimes.forEachIndexed { i, t ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (bedTimes.size > 1) {
+                        Text(text = "#${i + 1}", color = TailSurfaces.TextSecondary, fontSize = 11.sp)
+                    }
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        TimeWheelPicker(
+                            hour24 = t / 60,
+                            minute = t % 60,
+                            onTimeChange = { h, m -> bedTimes = bedTimes.toMutableList().also { it[i] = h * 60 + m } },
+                            accent = accent
                         )
-                        .clickable(
-                            indication = null,
-                            interactionSource = remember { MutableInteractionSource() }
-                        ) { tempText = t }
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                )
+                    }
+                    if (bedTimes.size > 1) {
+                        SleepChip(
+                            text = "✕", selected = false, accent = accent,
+                            onClick = { bedTimes = bedTimes.filterIndexed { idx, _ -> idx != i } }
+                        )
+                    }
+                }
             }
-            Text(
-                text = "clear",
-                color = Color(0xFF888888),
-                fontSize = 11.sp,
-                modifier = Modifier
-                    .background(Color(0xFF222222), RoundedCornerShape(8.dp))
-                    .clickable(
-                        indication = null,
-                        interactionSource = remember { MutableInteractionSource() }
-                    ) { tempText = "" }
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
-            )
         }
 
-        HorizontalDivider(color = Color(0xFF333344), thickness = 0.5.dp)
+        SleepSectionDivider(accent)
 
-        // ── Sleep conditions (add + multi-select checkboxes) ──
-        Text("Sleep conditions", color = Color(0xFF888888), fontSize = 11.sp)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
+        SleepSection(
+            label = "Room temperature (°C)", accent = accent,
+            trailing = {
+                val current = tempTenths?.let { String.format(java.util.Locale.US, "%.1f °C", it / 10.0) }
+                if (current != null) {
+                    SleepChip(text = current, selected = true, accent = accent, onClick = { tempText = "" })
+                }
+            }
         ) {
             OutlinedTextField(
-                value = newCond,
-                onValueChange = { newCond = it.take(100) },
-                placeholder = {
-                    Text("fan, window open, heavy blanket…", fontSize = 12.sp, color = Color(0xFF555566))
+                value = tempText,
+                onValueChange = { v ->
+                    tempText = v.filter { it.isDigit() || it == '.' || it == ',' }.take(5)
                 },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                placeholder = { Text("e.g. 19.5", fontSize = 12.sp) },
                 singleLine = true,
-                modifier = Modifier.weight(1f)
+                colors = sleepFieldColors(accent),
+                modifier = Modifier.fillMaxWidth()
             )
-            Text(
-                text = "+ Add",
-                color = accent,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier
-                    .background(Color(0xFF1A2438), RoundedCornerShape(8.dp))
-                    .clickable(
-                        indication = null,
-                        interactionSource = remember { MutableInteractionSource() }
-                    ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("17", "18", "19", "20", "21").forEach { t ->
+                    SleepChip(text = t, selected = tempText == t, accent = accent, onClick = { tempText = t })
+                }
+            }
+        }
+
+        SleepSectionDivider(accent)
+
+        SleepSection(label = "Sleep conditions", accent = accent) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = newCond,
+                    onValueChange = { newCond = it.take(100) },
+                    placeholder = {
+                        Text("fan, window open, heavy blanket…", fontSize = 12.sp, color = TailSurfaces.TextFaint)
+                    },
+                    singleLine = true,
+                    colors = sleepFieldColors(accent),
+                    modifier = Modifier.weight(1f)
+                )
+                SleepChip(
+                    text = "+ Add", selected = true, accent = accent,
+                    onClick = {
                         val parts = newCond.split(',')
                             .map { it.trim() }
                             .filter { it.isNotEmpty() }
@@ -348,37 +460,22 @@ fun SleepTimeDialog(
                             newCond = ""
                         }
                     }
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
-            )
-        }
-        if (allCondOptions.isNotEmpty()) {
-            Text("Select all that apply:", color = Color(0xFF666677), fontSize = 10.sp)
-            allCondOptions.forEach { opt ->
-                val checked = opt in selectedConds
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(
-                            indication = null,
-                            interactionSource = remember { MutableInteractionSource() }
-                        ) {
-                            selectedConds =
-                                if (checked) selectedConds - opt else selectedConds + opt
-                        },
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Checkbox(
-                        checked = checked,
-                        // null handler: the surrounding row owns the toggle so a
-                        // tap on the box itself doesn't double-fire.
-                        onCheckedChange = null,
-                        modifier = Modifier.height(32.dp)
-                    )
-                    Text(
-                        text = opt,
-                        color = Color(0xFFCCEECC),
-                        fontSize = 12.sp
-                    )
+                )
+            }
+            if (allCondOptions.isNotEmpty()) {
+                Text("Select all that apply:", color = TailSurfaces.TextSecondary, fontSize = 11.sp)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    allCondOptions.forEach { opt ->
+                        val checked = opt in selectedConds
+                        SleepChip(
+                            text = (if (checked) "✓ " else "") + opt,
+                            selected = checked,
+                            accent = accent,
+                            onClick = {
+                                selectedConds = if (checked) selectedConds - opt else selectedConds + opt
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -389,8 +486,8 @@ fun SleepTimeDialog(
  * WAKE-TIME variant dialog — ANY NUMBER of wake wheels (one per sleep
  * segment; each wake pairs with the most recent bed time before it) plus the
  * mini survey: number of awakenings, minutes spent awake, and perceived
- * overall quality on a 1–10 wheel scroller. All survey answers are optional;
- * the wake times alone save fine, and "clear" removes the quality rating.
+ * overall quality on a 1–10 rating strip. All survey answers are optional;
+ * the wake times alone save fine, and tapping the current rating clears it.
  */
 @Composable
 fun WakeTimeDialog(
@@ -399,7 +496,7 @@ fun WakeTimeDialog(
     onSave: (wakeTimes: List<Int>, awakenings: Int?, awakeMin: Int?, quality: Int?) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val accent = Color(0xFFFFB74D) // warm amber — morning palette
+    val accent = WakeAccent
     // The dialog is FRESH on every open: one wake wheel at the current time
     // and a blank survey — saved entries are APPENDED to the day's stored
     // list, and blank survey answers keep the stored values (merge treats
@@ -410,9 +507,10 @@ fun WakeTimeDialog(
     var quality by remember(existing) { mutableStateOf<Int?>(null) } // null = not rated
 
     SleepDialogScaffold(
-        title = "🌅 $habitName",
-        saveEnabled = true,
-        saveLabel = "Save",
+        emoji = "🌅",
+        habitName = habitName,
+        accent = accent,
+        subtitle = "Wake time · night survey",
         onSave = {
             onSave(
                 wakeTimes,
@@ -423,140 +521,97 @@ fun WakeTimeDialog(
         },
         onDismiss = onDismiss
     ) {
-        MultiTimeWheelList(
-            label = "Wake time${if (wakeTimes.size > 1) "s" else ""}",
-            times = wakeTimes,
-            accent = accent,
-            onChange = { i, t -> wakeTimes = wakeTimes.toMutableList().also { it[i] = t } },
-            onRemove = { i -> wakeTimes = wakeTimes.filterIndexed { idx, _ -> idx != i } },
-            onAdd = { wakeTimes = wakeTimes + nowMinutesOfDay() }
-        )
-
-        HorizontalDivider(color = Color(0xFF333344), thickness = 0.5.dp)
-
-        // ── Mini survey ──
-        Text("Night survey", color = Color(0xFF888888), fontSize = 11.sp)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedTextField(
-                value = awText,
-                onValueChange = { v -> awText = v.filter { it.isDigit() }.take(2) },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                label = { Text("Awakenings", fontSize = 10.sp) },
-                placeholder = { Text("0", fontSize = 12.sp, color = Color(0xFF555566)) },
-                singleLine = true,
-                modifier = Modifier.weight(1f)
-            )
-            OutlinedTextField(
-                value = awakeText,
-                onValueChange = { v -> awakeText = v.filter { it.isDigit() }.take(4) },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                label = { Text("Awake (min)", fontSize = 10.sp) },
-                placeholder = { Text("0", fontSize = 12.sp, color = Color(0xFF555566)) },
-                singleLine = true,
-                modifier = Modifier.weight(1f)
-            )
+        SleepSection(label = "Wake times", accent = accent, trailing = {
+            SleepChip(text = "+ Add", selected = true, accent = accent, onClick = { wakeTimes = wakeTimes + nowMinutesOfDay() })
+        }) {
+            wakeTimes.forEachIndexed { i, t ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (wakeTimes.size > 1) {
+                        Text(text = "#${i + 1}", color = TailSurfaces.TextSecondary, fontSize = 11.sp)
+                    }
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        TimeWheelPicker(
+                            hour24 = t / 60,
+                            minute = t % 60,
+                            onTimeChange = { h, m -> wakeTimes = wakeTimes.toMutableList().also { it[i] = h * 60 + m } },
+                            accent = accent
+                        )
+                    }
+                    if (wakeTimes.size > 1) {
+                        SleepChip(
+                            text = "✕", selected = false, accent = accent,
+                            onClick = { wakeTimes = wakeTimes.filterIndexed { idx, _ -> idx != i } }
+                        )
+                    }
+                }
+            }
         }
 
-        Spacer(modifier = Modifier.height(4.dp))
-        Text("Overall sleep quality (1–10)", color = Color(0xFF888888), fontSize = 11.sp)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            WheelPicker(
-                items = QUALITY_ITEMS,
-                selectedIndex = (quality ?: 5) - 1,
-                onSelectedChange = { idx -> quality = idx + 1 },
-                itemHeight = 32.dp,
-                accent = accent,
-                modifier = Modifier.width(72.dp)
-            )
-            Spacer(modifier = Modifier.width(10.dp))
+        SleepSectionDivider(accent)
+
+        SleepSection(label = "Night survey", accent = accent) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = awText,
+                    onValueChange = { v -> awText = v.filter { it.isDigit() }.take(2) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    label = { Text("Awakenings", fontSize = 10.sp) },
+                    placeholder = { Text("0", fontSize = 12.sp) },
+                    singleLine = true,
+                    colors = sleepFieldColors(accent),
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = awakeText,
+                    onValueChange = { v -> awakeText = v.filter { it.isDigit() }.take(4) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    label = { Text("Awake (min)", fontSize = 10.sp) },
+                    placeholder = { Text("0", fontSize = 12.sp) },
+                    singleLine = true,
+                    colors = sleepFieldColors(accent),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        SleepSectionDivider(accent)
+
+        // ── Quality: a 1–10 strip of lit cells (tap the same cell to clear) ──
+        SleepSection(label = "Overall sleep quality (1–10)", accent = accent, trailing = {
             Text(
                 text = quality?.let { "$it / 10" } ?: "not rated",
-                color = Color(0xFF888888),
-                fontSize = 12.sp
+                color = if (quality != null) accent else TailSurfaces.TextSecondary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
             )
-            Spacer(modifier = Modifier.width(10.dp))
-            Text(
-                text = "clear",
-                color = Color(0xFF888888),
-                fontSize = 11.sp,
-                modifier = Modifier
-                    .background(Color(0xFF222222), RoundedCornerShape(8.dp))
-                    .clickable(
-                        indication = null,
-                        interactionSource = remember { MutableInteractionSource() }
-                    ) { quality = null }
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
-            )
-        }
-    }
-}
-
-/**
- * Editable list of time wheels for the sleep dialogs: every entry gets its
- * own [TimeWheelPicker] (with a "remove" chip while more than one exists)
- * and "+ Add" appends another wheel set to the current time. Powers the
- * multi-segment bed/wake input (naps, split nights, post-midnight bedtimes).
- */
-@Composable
-private fun MultiTimeWheelList(
-    label: String,
-    times: List<Int>,
-    accent: Color,
-    onChange: (index: Int, minutes: Int) -> Unit,
-    onRemove: (index: Int) -> Unit,
-    onAdd: () -> Unit
-) {
-    Text(label, color = Color(0xFF888888), fontSize = 11.sp)
-    times.forEachIndexed { i, t ->
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (times.size > 1) {
-                Text(
-                    text = "#${i + 1}",
-                    color = Color(0xFF666677),
-                    fontSize = 11.sp
-                )
-            }
-            TimeWheelPicker(
-                hour24 = t / 60,
-                minute = t % 60,
-                onTimeChange = { h, m -> onChange(i, h * 60 + m) },
-                accent = accent,
-                modifier = Modifier.weight(1f)
-            )
-            if (times.size > 1) {
-                Text(
-                    text = "✕",
-                    color = Color(0xFF888888),
-                    fontSize = 13.sp,
-                    modifier = Modifier
-                        .background(Color(0xFF222222), RoundedCornerShape(8.dp))
-                        .clickable(
-                            indication = null,
-                            interactionSource = remember { MutableInteractionSource() }
-                        ) { onRemove(i) }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                )
+        }) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                for (n in 1..10) {
+                    val lit = quality != null && n <= quality!!
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(36.dp)
+                            .tailChip(if (lit) accent else ChipIdle, RoundedCornerShape(8.dp))
+                            .clickable { quality = if (quality == n) null else n },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "$n",
+                            color = if (lit) accent else TailSurfaces.TextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
         }
     }
-    Text(
-        text = "+ Add",
-        color = accent,
-        fontSize = 13.sp,
-        fontWeight = FontWeight.Bold,
-        modifier = Modifier
-            .background(Color(0xFF1A2438), RoundedCornerShape(8.dp))
-            .clickable(
-                indication = null,
-                interactionSource = remember { MutableInteractionSource() }
-            ) { onAdd() }
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-    )
 }
