@@ -45,10 +45,6 @@ import com.example.tail.ui.grid.LizardShimmerTarget
 import com.example.tail.ui.grid.SHIMMER_VERTICAL_SPAN
 import com.example.tail.ui.grid.SHIMMER_VIRTUAL_MARGIN
 import com.example.tail.ui.grid.ShimmerDirection
-import com.example.tail.ui.grid.TileVariation
-import com.example.tail.ui.grid.drawTileCrop
-import com.example.tail.ui.grid.texturedTileVariation
-import com.example.tail.ui.grid.tileDetailSampler
 import com.example.tail.ui.grid.idleShimmerAlpha
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -266,12 +262,6 @@ internal fun Modifier.ghostGlassSquares(
     val windowH = LocalWindowInfo.current.containerSize.height
     val tile: ImageBitmap? = remember {
         BitmapFactory.decodeResource(context.resources, R.drawable.habit_tile_glass)?.asImageBitmap()
-    }
-    // Per-square texture placements, keyed by lattice (row, column, sub-cell):
-    // computed once, reused every frame.
-    val ghostVariations = remember { HashMap<String, TileVariation>() }
-    val ghostDetail = remember(tile) {
-        tile?.let { tileDetailSampler(R.drawable.habit_tile_glass, it) }
     }
     // Pit-floor lizard — the SAME tier variant the tier-bar widget is
     // showing right now (dayTier from TierStateStore, which the widget
@@ -793,20 +783,12 @@ internal fun Modifier.ghostGlassSquares(
                             val dstW = (right - left).toInt().coerceAtLeast(1)
                             val dstH = (maxOf(p0y, p1y) - minOf(p0y, p1y)).toInt().coerceAtLeast(1)
                             clipPath(clipPath) {
-                                // Each ghost square shows its own crop of the
-                                // texture (zoom, turn, shift, mirror), fixed by
-                                // its lattice position — never a repeated stamp.
-                                val detail = ghostDetail ?: return@clipPath
-                                val variation = ghostVariations.getOrPut("$gridRow:$c:$j") {
-                                    texturedTileVariation("ghost:$gridRow:$c:$j", detail)
-                                }
-                                drawTileCrop(
+                                drawImage(
                                     image = tile,
-                                    variation = variation,
-                                    left = left,
-                                    top = minOf(p0y, p1y),
-                                    width = right - left,
-                                    height = maxOf(p0y, p1y) - minOf(p0y, p1y),
+                                    srcOffset = IntOffset.Zero,
+                                    srcSize = IntSize(tile.width, tile.height),
+                                    dstOffset = IntOffset(dstX, dstY),
+                                    dstSize = IntSize(dstW, dstH),
                                     alpha = alpha
                                 )
                             }

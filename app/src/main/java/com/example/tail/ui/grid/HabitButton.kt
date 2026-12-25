@@ -49,7 +49,6 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -358,53 +357,33 @@ fun HabitButton(
     // Drawn in the draw phase (no recomposition cost) over the background but
     // under the content, borders, and the idle shimmer, which stays intact.
     val context = LocalContext.current
-    val tileRes = when (habitStyle.background) {
-        ColorRed    -> R.drawable.habit_tile_red
-        ColorOrange -> R.drawable.habit_tile_orange
-        ColorGreen  -> R.drawable.habit_tile_green
-        ColorBlue   -> R.drawable.habit_tile_blue
-        ColorPink   -> R.drawable.habit_tile_pink
-        ColorYellow -> R.drawable.habit_tile_yellow
-        ColorGlass  -> R.drawable.habit_tile_glass
-        else -> 0
-    }
-    val metalTile: ImageBitmap? = remember(tileRes) {
-        if (tileRes == 0) null
+    val metalTile: ImageBitmap? = remember(habitStyle.background) {
+        val res = when (habitStyle.background) {
+            ColorRed    -> R.drawable.habit_tile_red
+            ColorOrange -> R.drawable.habit_tile_orange
+            ColorGreen  -> R.drawable.habit_tile_green
+            ColorBlue   -> R.drawable.habit_tile_blue
+            ColorPink   -> R.drawable.habit_tile_pink
+            ColorYellow -> R.drawable.habit_tile_yellow
+            ColorGlass  -> R.drawable.habit_tile_glass
+            else -> 0
+        }
+        if (res == 0) null
         else synchronized(metalTileCache) {
-            metalTileCache.getOrPut(tileRes) {
-                BitmapFactory.decodeResource(context.resources, tileRes)?.asImageBitmap()
+            metalTileCache.getOrPut(res) {
+                BitmapFactory.decodeResource(context.resources, res)?.asImageBitmap()
             }
         }
     }
-    // Each habit shows its own crop of that tile: seeded by the habit name, so
-    // the look is stable across recomposition and restarts. The crop is chosen
-    // to keep some of the tile's light/dark detail, so a square is never a
-    // solid patch of one band.
-    val tileVariation = remember(habit.name, tileRes, metalTile) {
-        if (metalTile == null) null
-        else texturedTileVariation(habit.name, tileDetailSampler(tileRes, metalTile))
-    }
-    // Fine brushed grain, generated per habit: the artwork tiles are broad
-    // bands, so a crop of them can read as a flat colour. This layer is what
-    // guarantees every square shows texture, and it differs per habit too.
-    val grainTile = remember(habit.name) { grainBitmap(habit.name) }
-    val grainVariation = remember(habit.name, tileVariation) {
-        tileVariation?.let { grainVariationFor(habit.name, it) }
-    }
-    val metallicMod = if (metalTile != null && tileVariation != null) {
+    val metallicMod = if (metalTile != null) {
         Modifier.drawWithContent {
-            val w = size.width
-            val h = size.height
-            drawTileCrop(
-                    metalTile, tileVariation, 0f, 0f, w, h,
-                    alpha = tileVariation.alpha, blendMode = BlendMode.Overlay, filterQuality = FilterQuality.Medium
-                )
-            if (grainVariation != null) {
-                drawTileCrop(
-                    grainTile, grainVariation, 0f, 0f, w, h,
-                    alpha = grainVariation.alpha, blendMode = BlendMode.Overlay, filterQuality = FilterQuality.None
-                )
-            }
+            drawImage(
+                image = metalTile,
+                dstOffset = IntOffset.Zero,
+                dstSize = IntSize(size.width.toInt(), size.height.toInt()),
+                alpha = 0.85f,
+                blendMode = BlendMode.Overlay
+            )
             drawContent()
         }
     } else Modifier
