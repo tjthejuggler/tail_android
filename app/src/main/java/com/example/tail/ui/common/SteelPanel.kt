@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
@@ -220,6 +221,10 @@ internal fun BoxScope.FrostGlassLayer(
             .matchParentSize()
             .ghostGlassSquares(
                 pitLizard = false,
+                // A frost copy is the size of a chip, not the screen: size
+                // the lattice from the window so it matches the real grid's
+                // squares (a per-chip lattice made rows of tiny dotted squares).
+                latticeFromWindow = true,
                 shimmerSweep = { 0f },
                 shimmerDirection = { ShimmerDirection.BOTTOM_RIGHT_TO_TOP_LEFT },
                 baseAlpha = 0.06f
@@ -254,12 +259,16 @@ internal fun Modifier.ghostGlassSquares(
      *  the other panels snap to. */
     isGridAnchor: Boolean = false,
     /** Base visibility of the ghost squares (0..1) — faint at rest. */
-    baseAlpha: Float = 0.12f
+    baseAlpha: Float = 0.12f,
+    /** Size the lattice from the window width instead of this panel's own
+     *  width — for small frost copies that must line up with the real grid. */
+    latticeFromWindow: Boolean = false
 ): Modifier = composed {
     val context = LocalContext.current
     // Window height (px) — anchors the bottom fade to the true bottom edge of
     // the screen regardless of which panel is drawing.
-    val windowH = LocalWindowInfo.current.containerSize.height
+    val windowSize = LocalWindowInfo.current.containerSize
+    val windowH = windowSize.height
     val tile: ImageBitmap? = remember {
         BitmapFactory.decodeResource(context.resources, R.drawable.habit_tile_glass)?.asImageBitmap()
     }
@@ -359,9 +368,13 @@ internal fun Modifier.ghostGlassSquares(
     // Window-space y of this panel — the grid anchor publishes its own so all
     // panels share ONE lattice phase anchored to the real grid's first row.
     var topY by remember { mutableFloatStateOf(0f) }
+    // Window-space x of a frost copy, so a window-sized lattice lines up
+    // with the real grid even though the copy is not at the screen's edge.
+    var leftX by remember { mutableFloatStateOf(0f) }
     Modifier
         .onGloballyPositioned { coords ->
             topY = coords.positionInWindow().y
+            leftX = coords.positionInWindow().x
             if (isGridAnchor) {
                 GhostGridGeometry.gridTopY = topY
                 GhostGridGeometry.lastKnownGridTopY = topY
@@ -378,7 +391,8 @@ internal fun Modifier.ghostGlassSquares(
                 val outerPad = 4.dp.toPx()
                 val cellPad = 2.dp.toPx()
                 val corner = 6.dp.toPx()
-                val cell = (size.width - 2 * outerPad) / GRID_COLUMNS
+                val latticeWidth = if (latticeFromWindow) windowSize.width.toFloat() else size.width
+                val cell = (latticeWidth - 2 * outerPad) / GRID_COLUMNS
                 val side = (cell - 2 * cellPad).toInt().coerceAtLeast(1)
                 val sweep = shimmerSweep()
                 val dir = shimmerDirection()
@@ -828,7 +842,9 @@ internal fun Modifier.ghostGlassSquares(
                 val kFirst = ceil((topY - anchorTop - side) / cell).toInt()
                 val kLast = floor((topY + size.height - anchorTop) / cell).toInt()
                 clipRect(0f, 0f, size.width, size.height) {
-                    for (gridRow in kFirst..kLast) drawSquareRow(gridRow)
+                    translate(left = if (latticeFromWindow) leftX else 0f, top = 0f) {
+                        for (gridRow in kFirst..kLast) drawSquareRow(gridRow)
+                    }
                 }
 
                 // ── Lizard — random perched placement ──────────────────────
