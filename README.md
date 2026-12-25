@@ -1,6 +1,13 @@
 # Tail — Habit Tracker Android App
 
-**Last updated:** 2026-12-25T22:00Z
+**Last updated:** 2026-12-26T00:30Z
+
+## 2026-12-26T00:30Z — World map scrolls around the world horizontally
+
+- **What changed.** The world map ([`ui/map/MapScreen.kt`](app/src/main/java/com/example/tail/ui/map/MapScreen.kt), `WorldMapWithMarker`) is now a cylinder: dragging left or right brings the other side of the world in with no edge or gap, at any zoom. A one-finger drag scrolls horizontally at world zoom too (vertical panning still needs a zoom). Pinch-zoom pans wrap as well.
+- **How.** The pan offset's X is folded into one world width ([`ui/map/MapWrap.kt`](app/src/main/java/com/example/tail/ui/map/MapWrap.kt): `wrapOffsetX`, `visibleMapShifts`, `panMapOffset`) and the canvas draws the world once per copy that can be on screen (one copy at world zoom, two at an edge when zoomed). Taps, labels and the dominant-country detection test each visible copy, so a place that came around the edge is still tappable and named.
+- **Not changed.** The projection, the marker's shortest-path animation, the info panel.
+- **Verified.** `MapWrapTest` (5) and `TravelStatsTest` (20) pass; `./gradlew installDebug` — see the build log. Not exercised by hand on the phone (unattended job).
 
 ## 2026-12-25T22:00Z — Sleep-type popup restyled in the app's steel-panel look
 

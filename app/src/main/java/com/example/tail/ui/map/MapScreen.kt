@@ -1398,16 +1398,25 @@ private fun WorldMapWithMarker(
             android.util.Log.d("MapTap", "clear: scale=$scale trail=${trail.size}")
             currentOnMapTap(null, emptySet())
         } else {
-            val mx = (tapPos.x - zoomOffset.x) / scale
             val my = (tapPos.y - zoomOffset.y) / scale
+            // The map wraps horizontally, so the tap is tested against every
+            // world copy that is on screen (map-space x of the tap per copy).
+            val worldPx = lastSize.width * scale
+            val foldedX = wrapOffsetX(zoomOffset.x, worldPx)
+            // (map-space x of the tap, shift of that copy in map px)
+            val tapXs = visibleMapShifts(foldedX, worldPx, lastSize.width)
+                .map { (tapPos.x - foldedX - it) / scale to (it / scale) }
             // 1) Node hit — nearest visited dot within ~28 screen px.
             var bestDate: LocalDate? = null
             var bestDist = 28f / scale
             for ((d, c) in trail) {
-                val dx = lonToX(c.second, lastSize.width) - mx
-                val dy = latToY(c.first, lastSize.height) - my
-                val dist = kotlin.math.sqrt(dx * dx + dy * dy)
-                if (dist < bestDist) { bestDist = dist; bestDate = d }
+                val ny = latToY(c.first, lastSize.height)
+                for ((mx, _) in tapXs) {
+                    val dx = lonToX(c.second, lastSize.width) - mx
+                    val dy = ny - my
+                    val dist = kotlin.math.sqrt(dx * dx + dy * dy)
+                    if (dist < bestDist) { bestDist = dist; bestDate = d }
+                }
             }
             if (bestDate != null) {
                 // Selecting a node selects EVERY line coming in or out of it:
@@ -1448,12 +1457,14 @@ private fun WorldMapWithMarker(
                     val vx = x2 - x1
                     val vy = y2 - y1
                     val len2 = vx * vx + vy * vy
-                    val t = if (len2 < 1e-6f) 0f
-                        else (((mx - x1) * vx + (my - y1) * vy) / len2).coerceIn(0f, 1f)
-                    val dx = x1 + vx * t - mx
-                    val dy = y1 + vy * t - my
-                    val dist = kotlin.math.sqrt(dx * dx + dy * dy)
-                    if (dist < bestLine) { bestLine = dist; hitSeg = trail[i].key }
+                    for ((mx, copyShift) in tapXs) {
+                        val t = if (len2 < 1e-6f) 0f
+                            else (((mx - (x1 + copyShift)) * vx + (my - y1) * vy) / len2).coerceIn(0f, 1f)
+                        val dx = x1 + copyShift + vx * t - mx
+                        val dy = y1 + vy * t - my
+                        val dist = kotlin.math.sqrt(dx * dx + dy * dy)
+                        if (dist < bestLine) { bestLine = dist; hitSeg = trail[i].key }
+                    }
                 }
                 android.util.Log.d("MapTap", "seg hit: $hitSeg")
                 currentOnMapTap(hitSeg, if (hitSeg != null) setOf(hitSeg) else emptySet())
@@ -1552,8 +1563,9 @@ private fun WorldMapWithMarker(
                                         centroid.x - prevCentroid.x,
                                         centroid.y - prevCentroid.y
                                     )
+                                    val nx = centroid.x - (centroid.x - zoomOffset.x) * scaleRatio + pan.x
                                     zoomOffset = Offset(
-                                        centroid.x - (centroid.x - zoomOffset.x) * scaleRatio + pan.x,
+                                        wrapOffsetX(nx, size.width * newScale),
                                         centroid.y - (centroid.y - zoomOffset.y) * scaleRatio + pan.y
                                     )
                                     zoomScale = newScale
@@ -1578,9 +1590,13 @@ private fun WorldMapWithMarker(
                                 val move = kotlin.math.sqrt(dx * dx + dy * dy)
                                 totalMovement += move
 
-                                if (zoomScale > 1f && totalMovement > 8f) {
+                                // Panning: the map wraps around horizontally at
+                                // every zoom level; vertically only when zoomed in.
+                                if (totalMovement > 8f) {
                                     isTransform = true
-                                    zoomOffset = Offset(zoomOffset.x + dx, zoomOffset.y + dy)
+                                    zoomOffset = panMapOffset(
+                                        zoomOffset, dx, dy, zoomScale, size.width.toFloat()
+                                    )
                                 }
                                 prevCentroid = pos
                             }
@@ -1618,19 +1634,34 @@ private fun WorldMapWithMarker(
                 onSizeChanged(s)
             }
     ) {
+        // The map is a cylinder: fold the pan offset into one world width
+        // and draw the world once per copy that can be seen, so panning
+        // left or right brings the other side around with no seam.
+        val worldPx = size.width * zoomScale
+        val foldedX = wrapOffsetX(zoomOffset.x, worldPx)
+        val mapShifts = visibleMapShifts(foldedX, worldPx, size.width)
+        // Screen x of a map-space x on whichever visible copy is on screen.
+        fun wrappedScreenX(mapX: Float, margin: Float): Float? {
+            for (shift in mapShifts) {
+                val sx = mapX * zoomScale + foldedX + shift
+                if (sx > -margin && sx < size.width + margin) return sx
+            }
+            return null
+        }
         drawContext.canvas.save()
-        drawContext.canvas.translate(zoomOffset.x, zoomOffset.y)
+        drawContext.canvas.translate(foldedX, zoomOffset.y)
         drawContext.canvas.scale(zoomScale, zoomScale)
 
         // Screen-constant element helper: radii/strokes are divided by
         // zoomScale because the whole canvas is scaled by the zoom transform.
         // Visible region in UNSCALED map coordinates (for cheap culling of
-        // detail layers while zoomed in).
-        val viewLeft = -zoomOffset.x / zoomScale
+        // detail layers while zoomed in). Horizontal bounds depend on which
+        // world copy is being drawn, so they are taken per copy.
         val viewTop = -zoomOffset.y / zoomScale
-        val viewRight = viewLeft + size.width / zoomScale
         val viewBottom = viewTop + size.height / zoomScale
-        fun ringVisible(ring: List<Pair<Double, Double>>): Boolean {
+        fun ringVisible(ring: List<Pair<Double, Double>>, copyShift: Float = 0f): Boolean {
+            val viewLeft = -(foldedX + copyShift) / zoomScale
+            val viewRight = viewLeft + size.width / zoomScale
             var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE
             var minY = Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
             for ((lon, lat) in ring) {
@@ -1649,229 +1680,234 @@ private fun WorldMapWithMarker(
         // scaling with the map.
         val dotGrow = 1f + 1.5f * (1f - 1f / zoomScale)
 
-        // Continent fills — swap in the higher-resolution polygon set once
-        // the user zooms in far enough for the extra detail to matter.
-        val landColor = Color(0xFF2A2A2A)
-        val landStroke = Color(0xFF444444)
-        val landSource = if (detailZoom && land50.isNotEmpty()) land50 else land
-        for (ring in landSource) {
-            if (ring.size < 3) continue
-            if (zoomScale > 1f && !ringVisible(ring)) continue
-            val path = Path()
-            val first = ring[0]
-            path.moveTo(lonToX(first.first, size.width), latToY(first.second, size.height))
-            for (i in 1 until ring.size) {
-                val (lon, lat) = ring[i]
-                path.lineTo(lonToX(lon, size.width), latToY(lat, size.height))
+        for (shift in mapShifts) {
+            drawContext.canvas.save()
+            drawContext.canvas.translate(shift, 0f)
+            // Continent fills — swap in the higher-resolution polygon set once
+            // the user zooms in far enough for the extra detail to matter.
+            val landColor = Color(0xFF2A2A2A)
+            val landStroke = Color(0xFF444444)
+            val landSource = if (detailZoom && land50.isNotEmpty()) land50 else land
+            for (ring in landSource) {
+                if (ring.size < 3) continue
+                if (zoomScale > 1f && !ringVisible(ring, shift)) continue
+                val path = Path()
+                val first = ring[0]
+                path.moveTo(lonToX(first.first, size.width), latToY(first.second, size.height))
+                for (i in 1 until ring.size) {
+                    val (lon, lat) = ring[i]
+                    path.lineTo(lonToX(lon, size.width), latToY(lat, size.height))
+                }
+                path.close()
+                drawPath(path, color = landColor)
+                drawPath(path, color = landStroke, style = Stroke(width = 0.6f / zoomScale))
             }
-            path.close()
-            drawPath(path, color = landColor)
-            drawPath(path, color = landStroke, style = Stroke(width = 0.6f / zoomScale))
-        }
 
-        // Country borders. At world zoom: faint 110m lines (no labels — the
-        // minimalist look is preserved). Zoomed in: crisper 50m lines that
-        // replace the coarse set.
-        val borderSet = if (detailZoom && borders50.isNotEmpty()) borders50 else borders110
-        val borderColor = if (detailZoom) Color(0xFF555555) else Color(0xFF363636)
-        for (line in borderSet) {
-            if (line.size < 2) continue
-            if (zoomScale > 1f && !ringVisible(line)) continue
-            val path = Path()
-            val first = line[0]
-            path.moveTo(lonToX(first.first, size.width), latToY(first.second, size.height))
-            for (i in 1 until line.size) {
-                val (lon, lat) = line[i]
-                path.lineTo(lonToX(lon, size.width), latToY(lat, size.height))
+            // Country borders. At world zoom: faint 110m lines (no labels — the
+            // minimalist look is preserved). Zoomed in: crisper 50m lines that
+            // replace the coarse set.
+            val borderSet = if (detailZoom && borders50.isNotEmpty()) borders50 else borders110
+            val borderColor = if (detailZoom) Color(0xFF555555) else Color(0xFF363636)
+            for (line in borderSet) {
+                if (line.size < 2) continue
+                if (zoomScale > 1f && !ringVisible(line, shift)) continue
+                val path = Path()
+                val first = line[0]
+                path.moveTo(lonToX(first.first, size.width), latToY(first.second, size.height))
+                for (i in 1 until line.size) {
+                    val (lon, lat) = line[i]
+                    path.lineTo(lonToX(lon, size.width), latToY(lat, size.height))
+                }
+                drawPath(path, color = borderColor, style = Stroke(width = 0.7f / zoomScale))
             }
-            drawPath(path, color = borderColor, style = Stroke(width = 0.7f / zoomScale))
-        }
 
-        // Equator + prime meridian — faint guides. Stroke divided by
-        // zoomScale so these unimportant reference lines keep a constant
-        // hairline thickness on screen instead of thickening with the zoom.
-        val gridColor = Color(0xFF1A1A1A)
-        drawLine(
-            color = gridColor,
-            start = Offset(0f, size.height / 2f),
-            end = Offset(size.width, size.height / 2f),
-            strokeWidth = 0.5f / zoomScale
-        )
-        drawLine(
-            color = gridColor,
-            start = Offset(size.width / 2f, 0f),
-            end = Offset(size.width / 2f, size.height),
-            strokeWidth = 0.5f / zoomScale
-        )
-
-        // Trail of visited dots — only show dots for days up to the selected
-        // date, so they appear progressively as the timeline advances.
-        // Each dot is locked to the accent colour of its own day.
-        // Skip dots when color is null (hide zero days feature).
-        for ((date, coord) in allCoordsTrail) {
-            if (date.isAfter(selectedDate) || date.isBefore(rangeStart)) continue
-            val dotColor = dotColorsByDate[date]
-            if (dotColor == null) continue  // Skip hidden zero days
-            val (lat, lon) = coord
-            val center = Offset(lonToX(lon, size.width), latToY(lat, size.height))
-            drawCircle(
-                color = if (date == selectedNodeDate) dotColor else dotColor.copy(alpha = 0.55f),
-                radius = (if (date == selectedNodeDate) 3.2f else 2.0f) * dotGrow / zoomScale,
-                center = center
+            // Equator + prime meridian — faint guides. Stroke divided by
+            // zoomScale so these unimportant reference lines keep a constant
+            // hairline thickness on screen instead of thickening with the zoom.
+            val gridColor = Color(0xFF1A1A1A)
+            drawLine(
+                color = gridColor,
+                start = Offset(0f, size.height / 2f),
+                end = Offset(size.width, size.height / 2f),
+                strokeWidth = 0.5f / zoomScale
             )
-            // Selection halo around the tapped node — outer white ring +
-            // inner accent ring, clearly visible at any zoom level.
-            if (date == selectedNodeDate) {
-                drawCircle(
-                    color = Color.White.copy(alpha = 0.9f),
-                    radius = 9f * dotGrow / zoomScale,
-                    center = center,
-                    style = Stroke(width = 1.5f / zoomScale)
-                )
-                drawCircle(
-                    color = dotColor,
-                    radius = 6f * dotGrow / zoomScale,
-                    center = center,
-                    style = Stroke(width = 1.5f / zoomScale)
-                )
-            }
-        }
+            drawLine(
+                color = gridColor,
+                start = Offset(size.width / 2f, 0f),
+                end = Offset(size.width / 2f, size.height),
+                strokeWidth = 0.5f / zoomScale
+            )
 
-        // ── Travel arrows ────────────────────────────────────────────────────
-        // Once zoomed in close (zoom ≥ 8×), connect consecutive visited days
-        // with very thin lines carrying a small arrowhead, showing the
-        // direction of travel from one place to the next. Strokes and
-        // arrowheads are divided by zoomScale for constant on-screen size.
-        // SELECTED segments (via tap) are always drawn — at any zoom level —
-        // brighter and slightly thicker, so a picked travel line stays
-        // visible even when zooming back out.
-        val arrowTrail = allCoordsTrail.entries
-            .filter { !it.key.isBefore(rangeStart) && !it.key.isAfter(selectedDate) && dotColorsByDate[it.key] != null }
-            .sortedBy { it.key }
-        if (arrowTrail.size >= 2 && (zoomScale >= 8f || selectedSegmentDates.isNotEmpty())) {
-            fun drawSegment(
-                prev: Pair<Double, Double>,
-                cur: Pair<Double, Double>,
-                lineColor: Color,
-                arrowStroke: Float,
-                headLen: Float
-            ) {
-                val y1 = latToY(prev.first, size.height)
-                val x1 = lonToX(prev.second, size.width)
-                val y2 = latToY(cur.first, size.height)
-                var x2 = lonToX(cur.second, size.width)
-                // World wrap: take the shortest path like the marker anim does.
-                if (x2 - x1 > size.width / 2f) x2 -= size.width
-                if (x2 - x1 < -size.width / 2f) x2 += size.width
-                // Draw the segment three times (shifted by ±map width) so
-                // wrapped paths stay visible on both screen edges.
-                for (shiftPx in listOf(-size.width, 0f, size.width)) {
-                    val sx1 = x1 + shiftPx
-                    val sx2 = x2 + shiftPx
-                    drawLine(
-                        color = lineColor,
-                        start = Offset(sx1, y1),
-                        end = Offset(sx2, y2),
-                        strokeWidth = arrowStroke
+            // Trail of visited dots — only show dots for days up to the selected
+            // date, so they appear progressively as the timeline advances.
+            // Each dot is locked to the accent colour of its own day.
+            // Skip dots when color is null (hide zero days feature).
+            for ((date, coord) in allCoordsTrail) {
+                if (date.isAfter(selectedDate) || date.isBefore(rangeStart)) continue
+                val dotColor = dotColorsByDate[date]
+                if (dotColor == null) continue  // Skip hidden zero days
+                val (lat, lon) = coord
+                val center = Offset(lonToX(lon, size.width), latToY(lat, size.height))
+                drawCircle(
+                    color = if (date == selectedNodeDate) dotColor else dotColor.copy(alpha = 0.55f),
+                    radius = (if (date == selectedNodeDate) 3.2f else 2.0f) * dotGrow / zoomScale,
+                    center = center
+                )
+                // Selection halo around the tapped node — outer white ring +
+                // inner accent ring, clearly visible at any zoom level.
+                if (date == selectedNodeDate) {
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.9f),
+                        radius = 9f * dotGrow / zoomScale,
+                        center = center,
+                        style = Stroke(width = 1.5f / zoomScale)
                     )
-                    // Arrowhead at 2/3 along the segment, pointing at the
-                    // direction of travel.
-                    val t = 0.6667f
-                    val ax = sx1 + (sx2 - sx1) * t
-                    val ay = y1 + (y2 - y1) * t
-                    var dx = sx2 - sx1
-                    var dy = y2 - y1
-                    val len = kotlin.math.sqrt(dx * dx + dy * dy)
-                    if (len < 1f) continue
-                    dx /= len; dy /= len
-                    val nx = -dy
-                    val ny = dx
-                    val wing = headLen * 0.5f
-                    val headPath = Path().apply {
-                        moveTo(ax + dx * headLen, ay + dy * headLen)
-                        lineTo(ax - nx * wing, ay - ny * wing)
-                        lineTo(ax + nx * wing, ay + ny * wing)
-                        close()
+                    drawCircle(
+                        color = dotColor,
+                        radius = 6f * dotGrow / zoomScale,
+                        center = center,
+                        style = Stroke(width = 1.5f / zoomScale)
+                    )
+                }
+            }
+
+            // ── Travel arrows ────────────────────────────────────────────────────
+            // Once zoomed in close (zoom ≥ 8×), connect consecutive visited days
+            // with very thin lines carrying a small arrowhead, showing the
+            // direction of travel from one place to the next. Strokes and
+            // arrowheads are divided by zoomScale for constant on-screen size.
+            // SELECTED segments (via tap) are always drawn — at any zoom level —
+            // brighter and slightly thicker, so a picked travel line stays
+            // visible even when zooming back out.
+            val arrowTrail = allCoordsTrail.entries
+                .filter { !it.key.isBefore(rangeStart) && !it.key.isAfter(selectedDate) && dotColorsByDate[it.key] != null }
+                .sortedBy { it.key }
+            if (arrowTrail.size >= 2 && (zoomScale >= 8f || selectedSegmentDates.isNotEmpty())) {
+                fun drawSegment(
+                    prev: Pair<Double, Double>,
+                    cur: Pair<Double, Double>,
+                    lineColor: Color,
+                    arrowStroke: Float,
+                    headLen: Float
+                ) {
+                    val y1 = latToY(prev.first, size.height)
+                    val x1 = lonToX(prev.second, size.width)
+                    val y2 = latToY(cur.first, size.height)
+                    var x2 = lonToX(cur.second, size.width)
+                    // World wrap: take the shortest path like the marker anim does.
+                    if (x2 - x1 > size.width / 2f) x2 -= size.width
+                    if (x2 - x1 < -size.width / 2f) x2 += size.width
+                    // Draw the segment three times (shifted by ±map width) so
+                    // wrapped paths stay visible on both screen edges.
+                    for (shiftPx in listOf(-size.width, 0f, size.width)) {
+                        val sx1 = x1 + shiftPx
+                        val sx2 = x2 + shiftPx
+                        drawLine(
+                            color = lineColor,
+                            start = Offset(sx1, y1),
+                            end = Offset(sx2, y2),
+                            strokeWidth = arrowStroke
+                        )
+                        // Arrowhead at 2/3 along the segment, pointing at the
+                        // direction of travel.
+                        val t = 0.6667f
+                        val ax = sx1 + (sx2 - sx1) * t
+                        val ay = y1 + (y2 - y1) * t
+                        var dx = sx2 - sx1
+                        var dy = y2 - y1
+                        val len = kotlin.math.sqrt(dx * dx + dy * dy)
+                        if (len < 1f) continue
+                        dx /= len; dy /= len
+                        val nx = -dy
+                        val ny = dx
+                        val wing = headLen * 0.5f
+                        val headPath = Path().apply {
+                            moveTo(ax + dx * headLen, ay + dy * headLen)
+                            lineTo(ax - nx * wing, ay - ny * wing)
+                            lineTo(ax + nx * wing, ay + ny * wing)
+                            close()
+                        }
+                        drawPath(headPath, color = lineColor)
                     }
-                    drawPath(headPath, color = lineColor)
+                }
+                for (i in 1 until arrowTrail.size) {
+                    val curDate = arrowTrail[i].key
+                    val isSelected = curDate in selectedSegmentDates
+                    if (!isSelected && zoomScale < 8f) continue
+                    val baseColor = dotColorsByDate[curDate] ?: Color(0xFF888888)
+                    if (isSelected) {
+                        // Soft wide glow underneath + bold full-opacity line on
+                        // top, so a selected travel line is unmistakable.
+                        drawSegment(
+                            prev = arrowTrail[i - 1].value,
+                            cur = arrowTrail[i].value,
+                            lineColor = baseColor.copy(alpha = 0.30f),
+                            arrowStroke = 5f / zoomScale,
+                            headLen = 16f / zoomScale
+                        )
+                        drawSegment(
+                            prev = arrowTrail[i - 1].value,
+                            cur = arrowTrail[i].value,
+                            lineColor = baseColor.copy(alpha = 1f),
+                            arrowStroke = 2.4f / zoomScale,
+                            headLen = 16f / zoomScale
+                        )
+                    } else {
+                        drawSegment(
+                            prev = arrowTrail[i - 1].value,
+                            cur = arrowTrail[i].value,
+                            lineColor = baseColor.copy(alpha = 0.45f),
+                            arrowStroke = 0.8f / zoomScale,
+                            headLen = 11.2f / zoomScale
+                        )
+                    }
                 }
             }
-            for (i in 1 until arrowTrail.size) {
-                val curDate = arrowTrail[i].key
-                val isSelected = curDate in selectedSegmentDates
-                if (!isSelected && zoomScale < 8f) continue
-                val baseColor = dotColorsByDate[curDate] ?: Color(0xFF888888)
-                if (isSelected) {
-                    // Soft wide glow underneath + bold full-opacity line on
-                    // top, so a selected travel line is unmistakable.
-                    drawSegment(
-                        prev = arrowTrail[i - 1].value,
-                        cur = arrowTrail[i].value,
-                        lineColor = baseColor.copy(alpha = 0.30f),
-                        arrowStroke = 5f / zoomScale,
-                        headLen = 16f / zoomScale
-                    )
-                    drawSegment(
-                        prev = arrowTrail[i - 1].value,
-                        cur = arrowTrail[i].value,
-                        lineColor = baseColor.copy(alpha = 1f),
-                        arrowStroke = 2.4f / zoomScale,
-                        headLen = 16f / zoomScale
-                    )
-                } else {
-                    drawSegment(
-                        prev = arrowTrail[i - 1].value,
-                        cur = arrowTrail[i].value,
-                        lineColor = baseColor.copy(alpha = 0.45f),
-                        arrowStroke = 0.8f / zoomScale,
-                        headLen = 11.2f / zoomScale
-                    )
-                }
-            }
-        }
 
-        // Secondary location dots — smaller, slightly more transparent dots
-        // for positions logged each time the app was opened throughout the day.
-        // Only shown for days up to the selected date.
-        // Skip dots when color is null (hide zero days feature).
-        for ((date, secondaries) in secondaryByDate) {
-            if (date.isAfter(selectedDate) || date.isBefore(rangeStart)) continue
-            val secColor = dotColorsByDate[date]
-            if (secColor == null) continue  // Skip hidden zero days
-            for (sec in secondaries) {
+            // Secondary location dots — smaller, slightly more transparent dots
+            // for positions logged each time the app was opened throughout the day.
+            // Only shown for days up to the selected date.
+            // Skip dots when color is null (hide zero days feature).
+            for ((date, secondaries) in secondaryByDate) {
+                if (date.isAfter(selectedDate) || date.isBefore(rangeStart)) continue
+                val secColor = dotColorsByDate[date]
+                if (secColor == null) continue  // Skip hidden zero days
+                for (sec in secondaries) {
+                    drawCircle(
+                        color = secColor.copy(alpha = 0.35f),
+                        radius = 1.3f * dotGrow / zoomScale,
+                        center = Offset(lonToX(sec.lon, size.width), latToY(sec.lat, size.height))
+                    )
+                }
+            }
+
+            // Current-day marker — a stylised "person pin" (head + body), tinted
+            // by the day's accent colour. Wrap X for world-circling travel.
+            if (currentCoords != null) {
+                val cx = ((animX.value % size.width) + size.width) % size.width
+                val cy = animY.value
+                // Lighter "head" tone — blend accent → near-white.
+                val headColor = Color(
+                    red = (accent.red + (1f - accent.red) * 0.45f).coerceIn(0f, 1f),
+                    green = (accent.green + (1f - accent.green) * 0.45f).coerceIn(0f, 1f),
+                    blue = (accent.blue + (1f - accent.blue) * 0.45f).coerceIn(0f, 1f),
+                    alpha = 1f
+                )
+                // Halo
+                drawCircle(color = accent.halo(0.20f), radius = 22f * dotGrow / zoomScale, center = Offset(cx, cy))
+                // Body
+                drawCircle(color = accent, radius = 8.5f * dotGrow / zoomScale, center = Offset(cx, cy + 6f * dotGrow / zoomScale))
+                // Head
+                drawCircle(color = headColor, radius = 6.5f * dotGrow / zoomScale, center = Offset(cx, cy - 7f * dotGrow / zoomScale))
+                // Outline
                 drawCircle(
-                    color = secColor.copy(alpha = 0.35f),
-                    radius = 1.3f * dotGrow / zoomScale,
-                    center = Offset(lonToX(sec.lon, size.width), latToY(sec.lat, size.height))
+                    color = Color(0xFF111111),
+                    radius = 8.5f * dotGrow / zoomScale,
+                    center = Offset(cx, cy + 6f * dotGrow / zoomScale),
+                    style = Stroke(width = 1.5f / zoomScale)
                 )
             }
-        }
-
-        // Current-day marker — a stylised "person pin" (head + body), tinted
-        // by the day's accent colour. Wrap X for world-circling travel.
-        if (currentCoords != null) {
-            val cx = ((animX.value % size.width) + size.width) % size.width
-            val cy = animY.value
-            // Lighter "head" tone — blend accent → near-white.
-            val headColor = Color(
-                red = (accent.red + (1f - accent.red) * 0.45f).coerceIn(0f, 1f),
-                green = (accent.green + (1f - accent.green) * 0.45f).coerceIn(0f, 1f),
-                blue = (accent.blue + (1f - accent.blue) * 0.45f).coerceIn(0f, 1f),
-                alpha = 1f
-            )
-            // Halo
-            drawCircle(color = accent.halo(0.20f), radius = 22f * dotGrow / zoomScale, center = Offset(cx, cy))
-            // Body
-            drawCircle(color = accent, radius = 8.5f * dotGrow / zoomScale, center = Offset(cx, cy + 6f * dotGrow / zoomScale))
-            // Head
-            drawCircle(color = headColor, radius = 6.5f * dotGrow / zoomScale, center = Offset(cx, cy - 7f * dotGrow / zoomScale))
-            // Outline
-            drawCircle(
-                color = Color(0xFF111111),
-                radius = 8.5f * dotGrow / zoomScale,
-                center = Offset(cx, cy + 6f * dotGrow / zoomScale),
-                style = Stroke(width = 1.5f / zoomScale)
-            )
+            drawContext.canvas.restore()
         }
 
         drawContext.canvas.restore()
@@ -1909,7 +1945,7 @@ private fun WorldMapWithMarker(
             val rankMinZoom = floatArrayOf(6f, 8f, 11f, 15f, 20f)
             for (country in countryLabels) {
                 if (zoomScale < rankMinZoom[country.rank.coerceIn(0, 4)]) continue
-                val sx = lonToX(country.lon, size.width) * zoomScale + zoomOffset.x
+                val sx = wrappedScreenX(lonToX(country.lon, size.width), 300f) ?: continue
                 val sy = latToY(country.lat, size.height) * zoomScale + zoomOffset.y
                 if (sx < -200f || sx > size.width + 200f || sy < -100f || sy > size.height + 100f) continue
                 val text = country.name.uppercase()
@@ -1947,7 +1983,7 @@ private fun WorldMapWithMarker(
             val dotR = 1.5.dp.toPx()
             for (city in cities) {
                 if (city.rank > maxRank) break  // list is sorted big → small
-                val sx = lonToX(city.lon, size.width) * zoomScale + zoomOffset.x
+                val sx = wrappedScreenX(lonToX(city.lon, size.width), 300f) ?: continue
                 val sy = latToY(city.lat, size.height) * zoomScale + zoomOffset.y
                 if (sx < -100f || sx > size.width + 100f || sy < -50f || sy > size.height + 50f) continue
                 val w = cityPaint.measureText(city.name)
@@ -1982,7 +2018,7 @@ private fun WorldMapWithMarker(
                 // Label is the city part of "City, Region, Country".
                 val label = labelForDate(date)?.split(",")?.firstOrNull()?.trim()
                 if (label.isNullOrBlank() || !drawnPlaces.add(label)) continue
-                val sx = lonToX(coord.second, size.width) * zoomScale + zoomOffset.x
+                val sx = wrappedScreenX(lonToX(coord.second, size.width), 300f) ?: continue
                 val sy = latToY(coord.first, size.height) * zoomScale + zoomOffset.y
                 if (sx < -100f || sx > size.width + 100f || sy < -60f || sy > size.height + 60f) continue
                 val w = placePaint.measureText(label)
@@ -2010,7 +2046,7 @@ private fun WorldMapWithMarker(
                 val w = (c.wDeg / 360.0 * size.width * zoomScale).toFloat()
                 val h = (c.hDeg / 180.0 * size.height * zoomScale).toFloat()
                 if (w * h <= 0.5f * screenArea) continue
-                val sx = lonToX(c.lon, size.width) * zoomScale + zoomOffset.x
+                val sx = wrappedScreenX(lonToX(c.lon, size.width), 300f) ?: continue
                 val sy = latToY(c.lat, size.height) * zoomScale + zoomOffset.y
                 val iw = minOf(sx + w / 2f, size.width) - maxOf(sx - w / 2f, 0f)
                 val ih = minOf(sy + h / 2f, size.height) - maxOf(sy - h / 2f, 0f)
