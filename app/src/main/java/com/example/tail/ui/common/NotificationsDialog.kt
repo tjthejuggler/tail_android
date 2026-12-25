@@ -16,8 +16,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -429,36 +429,26 @@ private fun CueWarningRow(ask: HabitNotification) {
         ""
     }
 
-    // Pending note dialog: explain WHY you like/dislike this warning.
+    // Pending note dialog: explain WHY you like/dislike this warning. Same
+    // steel panel / well / pill-button kit as the inbox around it.
     noteFor?.let { rating ->
-        AlertDialog(
-            onDismissRequest = { noteFor = null },
-            title = { androidx.compose.material3.Text(
-                if (rating == 1) "👍 Why is this warning useful?" else "👎 Why is this warning off?"
-            ) },
-            text = {
-                OutlinedTextField(
-                    value = noteText,
-                    onValueChange = { noteText = it },
-                    placeholder = { androidx.compose.material3.Text("Optional note — steers future warnings") },
-                    modifier = androidx.compose.ui.Modifier.fillMaxWidth()
-                )
+        CueNoteDialog(
+            rating = rating,
+            title = ask.title,
+            warning = ask.question,
+            noteText = noteText,
+            busy = busy,
+            onNoteChange = { noteText = it },
+            onSend = {
+                busy = true
+                val txt = noteText.trim()
+                scope.launch {
+                    TailCueFeedback.sendAndDismiss(context, ask, rating, txt.ifBlank { null })
+                    busy = false
+                    noteFor = null
+                }
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    busy = true
-                    val r = rating
-                    val txt = noteText.trim()
-                    scope.launch {
-                        TailCueFeedback.sendAndDismiss(context, ask, r, txt.ifBlank { null })
-                        busy = false
-                        noteFor = null
-                    }
-                }) { androidx.compose.material3.Text("Send") }
-            },
-            dismissButton = {
-                TextButton(onClick = { noteFor = null }) { androidx.compose.material3.Text("Cancel") }
-            }
+            onDismiss = { noteFor = null }
         )
     }
 
@@ -526,6 +516,137 @@ private fun CueWarningRow(ask: HabitNotification) {
             ) { Text("✓", color = TailSurfaces.Purple, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
             Spacer(modifier = Modifier.width(4.dp))
             Text(text = "TailCue · feedback improves future warnings", color = Color(0xFF666666), fontSize = 9.sp)
+        }
+    }
+}
+
+/**
+ * The "why was this warning useful / off?" sheet behind a TailCue 👍 / 👎:
+ * the warning being rated, a recessed well with the optional note, and a
+ * Cancel / Send pair in the rating's accent (green for 👍, red for 👎).
+ */
+@Composable
+private fun CueNoteDialog(
+    rating: Int,
+    title: String,
+    warning: String,
+    noteText: String,
+    busy: Boolean,
+    onNoteChange: (String) -> Unit,
+    onSend: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val liked = rating == 1
+    val accent = if (liked) TailSurfaces.Green else TailSurfaces.Red
+    Dialog(onDismissRequest = { if (!busy) onDismiss() }) {
+        Column(
+            modifier = Modifier
+                .shadow(16.dp, TailSurfaces.PanelShape, clip = false, ambientColor = Color.Black.copy(alpha = 0.6f))
+                .tailPanel(accent = accent)
+                .padding(16.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TypeBadge(emoji = if (liked) "👍" else "👎", accent = accent)
+                Spacer(modifier = Modifier.width(10.dp))
+                TailDialogTitle(
+                    title = if (liked) "Useful warning" else "Warning is off",
+                    accent = accent,
+                    subtitle = if (liked) "What made it worth showing?" else "What was wrong about it?"
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // The warning being rated, quoted in a recessed well.
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(TailSurfaces.WellShape)
+                    .tailWell()
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                if (title.isNotBlank()) {
+                    Text(
+                        text = title,
+                        color = TailSurfaces.TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                }
+                Text(
+                    text = warning,
+                    color = TailSurfaces.TextSecondary,
+                    fontSize = 12.sp
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            TailFieldLabel(text = "Note · optional, steers future warnings", accent = accent)
+            Spacer(modifier = Modifier.height(6.dp))
+            OutlinedTextField(
+                value = noteText,
+                onValueChange = onNoteChange,
+                enabled = !busy,
+                placeholder = {
+                    Text(
+                        text = if (liked) "e.g. it caught a slip I'd have missed" else "e.g. it fired on a day I never do this",
+                        color = TailSurfaces.TextFaint,
+                        fontSize = 12.sp
+                    )
+                },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 3,
+                maxLines = 5,
+                shape = TailSurfaces.WellShape,
+                textStyle = androidx.compose.ui.text.TextStyle(
+                    color = TailSurfaces.TextPrimary,
+                    fontSize = 13.sp
+                ),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = TailSurfaces.TextPrimary,
+                    unfocusedTextColor = TailSurfaces.TextPrimary,
+                    disabledTextColor = TailSurfaces.TextSecondary,
+                    focusedContainerColor = Color(0xFF111114),
+                    unfocusedContainerColor = Color(0xFF111114),
+                    disabledContainerColor = Color(0xFF151518),
+                    focusedBorderColor = accent.copy(alpha = 0.7f),
+                    unfocusedBorderColor = Color(0xFF3A3A44),
+                    disabledBorderColor = Color(0xFF2E2E34),
+                    focusedPlaceholderColor = TailSurfaces.TextFaint,
+                    unfocusedPlaceholderColor = TailSurfaces.TextFaint,
+                    cursorColor = accent
+                )
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .pillButton(TailSurfaces.Blue)
+                        .clickable(enabled = !busy, onClick = onDismiss)
+                        .padding(horizontal = 18.dp, vertical = 8.dp)
+                ) {
+                    Text("Cancel", color = TailSurfaces.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .pillButton(accent)
+                        .clickable(enabled = !busy, onClick = onSend)
+                        .padding(horizontal = 20.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = if (busy) "Sending…" else "Send",
+                        color = if (busy) accent.copy(alpha = 0.5f) else accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
         }
     }
 }
