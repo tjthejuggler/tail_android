@@ -16,7 +16,9 @@ import com.example.tail.data.meal.MealLog
 import com.example.tail.data.meal.MealLogRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -209,11 +211,174 @@ class AiAssistantController(
     /** Metadata of the last safety backup (null when none exists). */
     val backupInfo: StateFlow<AiBackupInfo?> = _backupInfo.asStateFlow()
 
+    // ── Saved conversations ──────────────────────────────────────────────
+
+    /**
+     * Every conversation is written to disk as it happens, so closing the
+     * dialog, the app being killed or an unsent/unconfirmed message never
+     * loses it. See [AiConversationStore].
+     */
+    private val conversationStore = AiConversationStore(context)
+
+    /** Id of the conversation on screen; null for a fresh, unsaved one. */
+    private var conversationId: Long? = null
+
+    private val _conversations = MutableStateFlow<List<AiConversationSummary>>(emptyList())
+    /** Saved conversations, newest first. */
+    val conversations: StateFlow<List<AiConversationSummary>> = _conversations.asStateFlow()
+
+    private val _activeConversationId = MutableStateFlow<Long?>(null)
+    /** Id of the conversation currently shown (null = a new, empty chat). */
+    val activeConversationId: StateFlow<Long?> = _activeConversationId.asStateFlow()
+
+    private val _draft = MutableStateFlow("")
+    /** Text typed but not sent yet — survives closing the dialog or a restart. */
+    val draft: StateFlow<String> = _draft.asStateFlow()
+
+    /** Debounced disk write; replaced whenever something newer arrives. */
+    private var saveJob: Job? = null
+
     init {
         refreshBackupInfo()
-        if (_messages.value.isEmpty()) {
+        _messages.value = listOf(greetingMessage())
+        // Save whenever the transcript or a pending plan changes.
+        scope.launch {
+            kotlinx.coroutines.flow.combine(_messages, _pendingPlan) { _, _ -> Unit }
+                .collect { scheduleSave() }
+        }
+        // Reopen the most recent conversation so nothing looks "gone".
+        scope.launch {
+            val latest = withContext(Dispatchers.IO) { runCatching { conversationStore.list() }.getOrNull() }
+                ?.firstOrNull()
+            if (latest != null && !hasUnsavedWork()) openConversation(latest.id)
+            else refreshConversationList()
+        }
+    }
+
+    /** Starts a new, empty conversation; the current one stays in history. */
+    fun newConversation() {
+        if (_busy.value) return
+        // Write what is on screen out now, before it is replaced.
+        saveJob?.cancel()
+        snapshotNow()?.let { snap -> scope.launch { write(snap) } }
+        llmHistory.clear()
+        _pendingPlan.value = null
+        _draft.value = ""
+        conversationId = null
+        _activeConversationId.value = null
+        _messages.value = listOf(greetingMessage())
+    }
+
+    /** Replaces the chat on screen with a saved conversation, to continue it. */
+    fun openConversation(id: Long) {
+        if (_busy.value) return
+        val messagesBefore = _messages.value
+        scope.launch {
+            val loaded = withContext(Dispatchers.IO) { conversationStore.load(id) }
+            // Something arrived on screen while reading — keep it, do not overwrite.
+            if (loaded == null || _messages.value != messagesBefore) {
+                refreshConversationList()
+                return@launch
+            }
+            saveJob?.cancel()
+            llmHistory.clear()
+            llmHistory.addAll(loaded.llmHistory)
+            conversationId = loaded.id
+            _activeConversationId.value = loaded.id
+            _pendingPlan.value = loaded.pendingPlan
+            _draft.value = loaded.draft
+            _messages.value = loaded.messages.ifEmpty { listOf(greetingMessage()) }
+        }
+    }
+
+    /** Deletes a saved conversation; if it was open, an empty chat replaces it. */
+    fun deleteConversation(id: Long) {
+        if (_busy.value) return
+        saveJob?.cancel()
+        val wasActive = conversationId == id
+        if (wasActive) {
+            saveJob = null
+            llmHistory.clear()
+            conversationId = null
+            _activeConversationId.value = null
+            _pendingPlan.value = null
+            _draft.value = ""
             _messages.value = listOf(greetingMessage())
         }
+        scope.launch {
+            withContext(Dispatchers.IO) { conversationStore.delete(id) }
+            refreshConversationList()
+        }
+    }
+
+    /** Stores the unsent input text (debounced to disk). */
+    fun setDraft(text: String) {
+        _draft.value = text
+        scheduleSave(debounceMillis = 400)
+    }
+
+    /** The current chat has content worth keeping (a message, a plan or a draft). */
+    private fun hasUnsavedWork(): Boolean = snapshotNow() != null
+
+    private fun scheduleSave(debounceMillis: Long = 0) {
+        saveJob?.cancel()
+        saveJob = scope.launch {
+            delay(debounceMillis)
+            saveJob = null
+            writeSnapshot()
+        }
+    }
+
+    /** The chat on screen as it should be stored, or null when it is still empty. */
+    private fun snapshotNow(): AiConversation? {
+        val messages = _messages.value
+        val plan = _pendingPlan.value
+        // A chat with nothing typed in it is not a conversation yet. An unsent
+        // draft counts, so a long message that was never sent is not lost.
+        val draft = _draft.value
+        if (messages.none { it.role == "user" } && plan == null && draft.isBlank()) return null
+        return AiConversation(
+            id = conversationId ?: System.currentTimeMillis(),
+            title = AiConversationJson.titleOf(
+                if (messages.any { it.role == "user" }) messages
+                else messages + AiChatMessage("user", draft)
+            ),
+            updatedAtMillis = System.currentTimeMillis(),
+            messages = messages,
+            llmHistory = llmHistory.toList(),
+            pendingPlan = plan,
+            draft = _draft.value
+        )
+    }
+
+    /** Called on the main thread: reads the chat on screen and writes it out. */
+    private suspend fun writeSnapshot() {
+        val snapshot = snapshotNow()
+        val id = conversationId
+        if (snapshot == null) {
+            // Emptied again (nothing sent) — an earlier file for it goes away.
+            if (id != null) withContext(Dispatchers.IO) { conversationStore.delete(id) }
+            conversationId = null
+            _activeConversationId.value = null
+            refreshConversationList()
+            return
+        }
+        conversationId = snapshot.id
+        _activeConversationId.value = snapshot.id
+        write(snapshot)
+    }
+
+    private suspend fun write(snapshot: AiConversation) {
+        withContext(Dispatchers.IO) {
+            runCatching { conversationStore.save(snapshot) }
+                .onFailure { Log.e(TAG, "Saving conversation failed", it) }
+            refreshConversationList()
+        }
+    }
+
+    private fun refreshConversationList() {
+        val list = runCatching { conversationStore.list() }.getOrDefault(emptyList())
+        _conversations.value = list
     }
 
     private fun greetingMessage() = AiChatMessage(
@@ -242,8 +407,9 @@ class AiAssistantController(
             return
         }
 
+        _draft.value = ""
         _messages.value = _messages.value + AiChatMessage("user", trimmed)
-        // The running LLM history is the conversation seed — add the user
+        // The Running LLM history is the conversation seed — add the user
         // turn here so runPlanningLoop sees it.
         llmHistory.add(messageJson("user", trimmed))
         _busy.value = true
@@ -289,12 +455,10 @@ class AiAssistantController(
             AiChatMessage("assistant", "Cancelled — nothing was changed.")
     }
 
-    /** Clears the transcript AND the LLM conversation history. */
+    /** Forgets the chat on screen (it is removed from history too). */
     fun clearConversation() {
-        if (_busy.value) return
-        llmHistory.clear()
-        _pendingPlan.value = null
-        _messages.value = listOf(greetingMessage())
+        val id = conversationId
+        if (id != null) deleteConversation(id) else newConversation()
     }
 
     /** Restores habitsdb.txt + timestamps from the safety backup. */

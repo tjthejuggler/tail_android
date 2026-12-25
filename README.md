@@ -1,6 +1,14 @@
 # Tail — Habit Tracker Android App
 
-**Last updated:** 2026-12-26T00:30Z
+**Last updated:** 2026-12-26T02:10Z
+
+## 2026-12-26T02:10Z — AI Assistant: conversations are saved and reopenable from a history list
+
+- **The bug.** The assistant's chat lived only in memory, so the app being killed (or a message that never went through, a plan never confirmed) lost the whole conversation. Nothing of the lost chat from 2026-12-25 could be recovered: it was never written anywhere.
+- **Saved as it happens.** [`AiConversationStore.kt`](core-data/src/main/java/com/example/tail/data/ai/AiConversationStore.kt) writes each conversation to `files/ai_conversations/<id>.json` — transcript, the model-side context, a plan still waiting for confirmation, and unsent typed text. Newest 50 are kept. A chat with nothing typed is not saved.
+- **History button.** The clock button in the chat header opens a list of past conversations ([`AiAssistantHistoryDialog.kt`](app/src/main/java/com/example/tail/ui/common/AiAssistantHistoryDialog.kt)); tap one to reopen and continue it with its context, bin icon to delete it. The new-chat button next to it starts a fresh one. On start the most recent conversation reopens by itself.
+- **The bin button in the chat header** now forgets the chat on screen and removes it from history too.
+- **Verified.** `AiConversationJsonTest` (5) and `LlmFallbackTest` pass; `./gradlew installDebug` — see the build log. Not exercised by hand on the phone (unattended job).
 
 ## 2026-12-26T01:20Z — Zoom fix: the wrapped second copy was shifted by the zoom factor
 

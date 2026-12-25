@@ -17,7 +17,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.Button
@@ -49,6 +51,11 @@ import com.example.tail.ui.viewmodel.HabitViewModel
  * The AI Assistant chat popup — opened via the 🤖 button next to the stats
  * icon at the top of the Settings screen.
  *
+ * Every conversation is saved to disk as it happens. The clock button in the
+ * header lists past conversations to reopen and continue; the new-chat button
+ * starts a fresh one. An unsent message or a plan left unconfirmed is kept
+ * too, so a killed app never loses work.
+ *
  * Conversation flow:
  *  1. The user types a request ("create standing sessions at the same times
  *     as my programming sessions today").
@@ -66,12 +73,28 @@ fun AiAssistantDialog(
     val messages by controller.messages.collectAsState()
     val busy by controller.busy.collectAsState()
     val pendingPlan by controller.pendingPlan.collectAsState()
-    var input by remember { mutableStateOf("") }
+    val input by controller.draft.collectAsState()
+    val conversations by controller.conversations.collectAsState()
+    val activeId by controller.activeConversationId.collectAsState()
+    var showHistory by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     // Keep the transcript scrolled to the newest message.
-    LaunchedEffect(messages.size, pendingPlan) {
+    LaunchedEffect(messages.size, pendingPlan, activeId) {
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
+    }
+
+    if (showHistory) {
+        AiAssistantHistoryDialog(
+            conversations = conversations,
+            activeId = activeId,
+            onOpen = { id ->
+                controller.openConversation(id)
+                showHistory = false
+            },
+            onDelete = { controller.deleteConversation(it) },
+            onDismiss = { showHistory = false }
+        )
     }
 
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
@@ -100,7 +123,29 @@ fun AiAssistantDialog(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                     }
-                    // Clear the transcript AND the LLM conversation history.
+                    // Past conversations — tap one to reopen and continue it.
+                    IconButton(
+                        onClick = { showHistory = true },
+                        enabled = !busy
+                    ) {
+                        Icon(
+                            Icons.Filled.History,
+                            contentDescription = "Conversation history",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    // Start a fresh conversation; the current one stays saved.
+                    IconButton(
+                        onClick = { controller.newConversation() },
+                        enabled = !busy
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Chat,
+                            contentDescription = "New conversation",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    // Forget the conversation on screen (removed from history).
                     IconButton(
                         onClick = { controller.clearConversation() },
                         enabled = !busy
@@ -137,7 +182,7 @@ fun AiAssistantDialog(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = input,
-                        onValueChange = { input = it },
+                        onValueChange = { controller.setDraft(it) },
                         placeholder = { Text("Describe the change…", fontSize = 13.sp) },
                         modifier = Modifier.weight(1f),
                         enabled = !busy && pendingPlan == null,
@@ -147,7 +192,6 @@ fun AiAssistantDialog(
                     IconButton(
                         onClick = {
                             controller.sendMessage(input)
-                            input = ""
                         },
                         enabled = !busy && pendingPlan == null && input.isNotBlank()
                     ) {
