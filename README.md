@@ -2,6 +2,15 @@
 
 **Last updated:** 2026-12-26T00:30Z
 
+## 2026-12-26T01:20Z — Zoom fix: the wrapped second copy was shifted by the zoom factor
+
+- **The bug.** In `WorldMapWithMarker` the per-copy `translate(shift, 0)` ran after the canvas `scale()`, so it was in scaled map units, not screen px: the neighbouring copy of the world landed `zoom ×` too far away. At the map's cut edge (lon ±180) the far side of the screen went black and grew with the zoom, which read as "Russia pulled away from America" and as the view being shoved off to the side. Fixed by dividing the shift by the zoom. Pinch itself was never touched and anchors on the fingers as before.
+
+## 2026-12-26T01:00Z — World map opens with the user centred
+
+- **Open position.** On a fresh open the map now starts at 2× (`OPEN_MAP_ZOOM`) with the user's position exactly in the horizontal centre of the screen and the map wrapped around it ([`centredMapOffset`](app/src/main/java/com/example/tail/ui/map/MapWrap.kt), called from `WorldMapWithMarker`'s first position snap). Before, it opened at 1×, where the whole world is exactly one screen wide: nothing can be centred and the map's cut edge (lon ±180) sat on the screen edges, so far-east Russia and far-west America were pulled to opposite sides of the screen and drifted further apart as you zoomed. Vertically the view is centred on the user where the map is tall enough, otherwise pinned to the nearest map edge. Double-tap still resets to the whole world at 1×.
+- **Verified.** `MapWrapTest` (7) and `TravelStatsTest` (20) pass; `./gradlew installDebug` — see the build log. Not exercised by hand on the phone (unattended job; the phone was in use).
+
 ## 2026-12-26T00:30Z — World map scrolls around the world horizontally
 
 - **What changed.** The world map ([`ui/map/MapScreen.kt`](app/src/main/java/com/example/tail/ui/map/MapScreen.kt), `WorldMapWithMarker`) is now a cylinder: dragging left or right brings the other side of the world in with no edge or gap, at any zoom. A one-finger drag scrolls horizontally at world zoom too (vertical panning still needs a zoom). Pinch-zoom pans wrap as well.

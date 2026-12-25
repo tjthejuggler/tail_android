@@ -27,6 +27,38 @@ internal fun visibleMapShifts(offsetX: Float, worldWidth: Float, viewWidth: Floa
     }
 
 /**
+ * Zoom level the map opens at. At 1× the whole world is exactly one screen
+ * wide, so nothing can be centred; at 2× any point of the world can be put
+ * in the middle of the screen.
+ */
+internal const val OPEN_MAP_ZOOM = 2f
+
+/**
+ * Pan offset that puts the map point ([mapX], [mapY]) in the centre of a
+ * [viewWidth] × [viewHeight] view at [scale]. X wraps like the map itself;
+ * Y is clamped so the view never leaves the map (the point is centred
+ * vertically where the map is tall enough, otherwise the nearest edge is
+ * shown).
+ */
+internal fun centredMapOffset(
+    mapX: Float,
+    mapY: Float,
+    scale: Float,
+    mapWidth: Float,
+    mapHeight: Float,
+    viewWidth: Float,
+    viewHeight: Float
+): Offset {
+    val worldHeight = mapHeight * scale
+    val freeY = (worldHeight - viewHeight).coerceAtLeast(0f)
+    val y = (viewHeight / 2f - mapY * scale).coerceIn(-freeY, 0f)
+    return Offset(
+        wrapOffsetX(viewWidth / 2f - mapX * scale, mapWidth * scale),
+        y
+    )
+}
+
+/**
  * New pan offset for a drag of ([dx], [dy]) screen px. The map wraps
  * horizontally at every zoom level (the other side comes around), so X is
  * always applied and folded; Y only moves once zoomed in, where there is

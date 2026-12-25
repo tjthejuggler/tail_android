@@ -1,6 +1,8 @@
 package com.example.tail
 
 import androidx.compose.ui.geometry.Offset
+import com.example.tail.ui.map.OPEN_MAP_ZOOM
+import com.example.tail.ui.map.centredMapOffset
 import com.example.tail.ui.map.panMapOffset
 import com.example.tail.ui.map.visibleMapShifts
 import com.example.tail.ui.map.wrapOffsetX
@@ -46,5 +48,36 @@ class MapWrapTest {
         assertEquals(40f, zoomed.x, 1e-4f)
         assertEquals(65f, zoomed.y, 1e-4f)
         assertTrue(panned.x >= 0f && panned.x < 1000f)
+    }
+
+    @Test
+    fun `open puts the user dead centre and wraps the map around them`() {
+        // User at the seam (far-east Russia / far-west America), map 2000 wide.
+        val o = centredMapOffset(2000f, 500f, OPEN_MAP_ZOOM, 2000f, 1000f, 1000f, 500f)
+        val world = 2000f * OPEN_MAP_ZOOM
+        // Distance of the user from the screen centre, modulo the world width.
+        fun offCentre(mapX: Float, offsetX: Float) = ((mapX * OPEN_MAP_ZOOM + offsetX - 500f) % world + world) % world
+        assertEquals(0f, offCentre(2000f, o.x), 0.01f)
+        // User in the middle of the world.
+        val m = centredMapOffset(1000f, 500f, OPEN_MAP_ZOOM, 2000f, 1000f, 1000f, 500f)
+        assertEquals(0f, offCentre(1000f, m.x), 0.01f)
+        // User near the left edge of the flat map.
+        val l = centredMapOffset(100f, 500f, OPEN_MAP_ZOOM, 2000f, 1000f, 1000f, 500f)
+        assertEquals(0f, offCentre(100f, l.x), 0.01f)
+        assertTrue(o.x >= 0f && o.x < world)
+        assertTrue(m.x >= 0f && m.x < world)
+        assertTrue(l.x >= 0f && l.x < 4000f)
+    }
+
+    @Test
+    fun `vertical position is centred where possible and never leaves the map`() {
+        // Map is 2× the view height: the middle is centred.
+        assertEquals(-750f, centredMapOffset(0f, 500f, 2f, 2000f, 1000f, 1000f, 500f).y, 0.01f)
+        // Near the top: clamped so the map's top edge stays on the screen's.
+        assertEquals(0f, centredMapOffset(0f, 0f, 2f, 2000f, 1000f, 1000f, 500f).y, 0.01f)
+        // Near the bottom: clamped at the map's bottom edge.
+        assertEquals(-1500f, centredMapOffset(0f, 1000f, 2f, 2000f, 1000f, 1000f, 500f).y, 0.01f)
+        // Map shorter than the view: top aligned, no overshoot.
+        assertEquals(0f, centredMapOffset(0f, 500f, 1f, 2000f, 300f, 1000f, 500f).y, 0.01f)
     }
 }

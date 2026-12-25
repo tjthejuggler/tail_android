@@ -1374,6 +1374,7 @@ private fun WorldMapWithMarker(
     val animY = remember { Animatable(0f) }
     var lastSize by remember { mutableStateOf(Size.Zero) }
     var hasInitialPosition by remember { mutableStateOf(false) }
+    var hasOpenedCentred by remember { mutableStateOf(false) }
 
     // Pinch-to-zoom state
     var zoomScale by remember { mutableStateOf(1f) }
@@ -1483,6 +1484,17 @@ private fun WorldMapWithMarker(
             animX.snapTo(tx)
             animY.snapTo(ty)
             hasInitialPosition = true
+            // Fresh open: the user's position sits exactly in the centre of
+            // the screen and the map wraps around it (one world width is a
+            // whole screen at 1×, so there is nothing to centre at that zoom).
+            if (!hasOpenedCentred) {
+                hasOpenedCentred = true
+                zoomScale = OPEN_MAP_ZOOM
+                zoomOffset = centredMapOffset(
+                    tx, ty, OPEN_MAP_ZOOM,
+                    lastSize.width, lastSize.height, lastSize.width, lastSize.height
+                )
+            }
         } else {
             // Distance-based animation duration. The speed-cap (max pixels/sec
             // = MAX_MARKER_SPEED_FRAC_PER_SEC * mapWidth) means a continent-
@@ -1682,7 +1694,11 @@ private fun WorldMapWithMarker(
 
         for (shift in mapShifts) {
             drawContext.canvas.save()
-            drawContext.canvas.translate(shift, 0f)
+            // The scale() above is already in force, so this shift is in
+            // SCALED map units: divide by the zoom to move one screen-width
+            // world (mapShifts are screen px) — else the copy lands one
+            // world further away per zoom level.
+            drawContext.canvas.translate(shift / zoomScale, 0f)
             // Continent fills — swap in the higher-resolution polygon set once
             // the user zooms in far enough for the extra detail to matter.
             val landColor = Color(0xFF2A2A2A)
