@@ -106,6 +106,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -218,6 +219,8 @@ import com.example.tail.ui.common.ScheduleBlockDetailsDialog
 import com.example.tail.ui.common.ScheduleTimelineScreen
 import com.example.tail.ui.common.SleepDialogRenderer
 import com.example.tail.ui.common.SleepDialogStateHolder
+import com.example.tail.ui.common.TailBottomDrawer
+import com.example.tail.ui.common.TailDrawerHaptic
 import com.example.tail.ui.common.TimestampEditorDialog
 import com.example.tail.ui.common.ghostGlassSquares
 import com.example.tail.ui.common.openSleepDialog
@@ -365,6 +368,10 @@ internal const val TAB_DRAG_SWITCH_DWELL_MS = 550L
 // shimmer; then a new random direction is chosen after another random gap.
 internal const val IDLE_SHIMMER_GAP_MIN_MS = 5_000L   // min quiet time before a wave starts
 internal const val IDLE_SHIMMER_GAP_MAX_MS = 15_000L  // max quiet time before a wave starts
+
+/** Grace after our own orientation write: a landscape landing inside it is
+ *  the write re-orienting a sideways phone, not the user rotating. */
+internal const val ROTATE_TO_MAP_SETTLE_MS = 800L
 internal const val IDLE_SHIMMER_SWEEP_MS = 1_300      // duration of one leg (forward or return) of a pair
 internal const val IDLE_SHIMMER_BAND = 0.07f          // wave width (fraction of the sweep span) — thin enough that essentially ONE row/column lights at a time
 internal const val IDLE_SHIMMER_MAX_ALPHA = 0.07f     // peak brightness — deliberately very slight
@@ -634,7 +641,8 @@ fun HabitGridScreen(
     adviceViewModel: AdviceViewModel,
     onNavigateToSettings: () -> Unit,
     onNavigateToMap: () -> Unit = {},
-    onNavigateToAppStats: () -> Unit = {}
+    onNavigateToAppStats: () -> Unit = {},
+    onRotateToMap: () -> Unit = onNavigateToMap
 ) {
     val habits by viewModel.habits.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
@@ -732,6 +740,10 @@ fun HabitGridScreen(
     val notifications by viewModel.notifications.collectAsState()
     val pendingNotifications = notifications.size
     val context = LocalContext.current
+
+    // A tiny haptic when the edit / stats drawer opens or closes.
+    TailDrawerHaptic(editMode)
+    TailDrawerHaptic(graphMode)
 
     // Background AI icon generation: habits with a generation in flight show a
     // spinner on their tile, and one-shot messages (started/applied/failed)
@@ -891,10 +903,31 @@ fun HabitGridScreen(
     // effect only when the user toggles graph/schedule mode.
     val allowLandscape = scheduleMode || (graphMode && graphSelectedHabits.isNotEmpty())
     val activity = context as? Activity
-    // Skip the initial composition: the orientation is already whatever the
-    // previous owner (manifest default, or MapScreen's restore) set it to.
+    // ROTATE-TO-MAP (2026-12-24): the plain grid (no edit / graph / schedule
+    // mode) follows the sensor, and turning the phone to landscape opens the
+    // map; turning back to portrait there pops it (see MapScreen). Modes
+    // that don't keep the old rules.
+    val followSensor = !editMode && !scheduleMode && !graphMode
+    // Wall-clock time of our last mode-change orientation write (ms). A
+    // landscape that lands right after we switch back to the sensor is our
+    // own write re-orienting an already-sideways phone, not a rotation.
+    var orientationWriteAt by remember { mutableLongStateOf(0L) }
+    // A landscape that arrived inside the settle window after a mode change.
+    var rotateSuppressed by remember(followSensor) { mutableStateOf(false) }
     var orientationOwned by remember { mutableStateOf(false) }
-    LaunchedEffect(allowLandscape) {
+    LaunchedEffect(followSensor, allowLandscape) {
+        if (followSensor) {
+            // Already the sensor's (manifest default, or MapScreen's restore)?
+            // Then don't write — see the SINGLE WRITER note above.
+            if (activity?.requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                orientationWriteAt = System.currentTimeMillis()
+            }
+            orientationOwned = true
+            return@LaunchedEffect
+        }
+        // Skip the initial composition: the orientation is already whatever the
+        // previous owner (manifest default, or MapScreen's restore) set it to.
         if (!orientationOwned && !allowLandscape) return@LaunchedEffect
         orientationOwned = true
         activity?.requestedOrientation = if (allowLandscape) {
@@ -902,6 +935,31 @@ fun HabitGridScreen(
         } else {
             ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
+        orientationWriteAt = System.currentTimeMillis()
+    }
+    // Only a CHANGE to landscape counts, never the orientation the grid
+    // starts in (cold start while the phone lies sideways, or returning from
+    // a map the phone is still holding sideways). Decided during composition,
+    // not in an effect, so the sideways grid is never laid out or drawn.
+    val startedLandscape = remember { isLandscape }
+    val leavingForMap =
+        isLandscape && !startedLandscape && followSensor && !editMode && !rotateSuppressed
+    LaunchedEffect(leavingForMap) {
+        if (!leavingForMap) return@LaunchedEffect
+        if (System.currentTimeMillis() - orientationWriteAt < ROTATE_TO_MAP_SETTLE_MS) {
+            // Our own write re-orienting a sideways phone: keep the grid.
+            rotateSuppressed = true
+            return@LaunchedEffect
+        }
+        onRotateToMap()
+    }
+    // Rotating into the map: the window is already landscape a frame or two
+    // before the map composes. Draw plain black in between (the map is dark)
+    // instead of the sideways, zoomed-in grid. Everything below is skipped,
+    // so the grid body is not even composed for that moment.
+    if (leavingForMap) {
+        Box(Modifier.background(Color.Black).fillMaxSize(1f))
+        return
     }
     // System bars: NOT this screen's job any more. MapScreen hides them on
     // entry and shows them again on dispose — synchronously and without a
@@ -2256,7 +2314,8 @@ fun HabitGridScreen(
 
                 // Graph panel — shown below grid when in graph mode (portrait)
                 // Capped at half the screen height so the habit grid is never covered
-                if (graphMode) {
+                TailBottomDrawer(visible = graphMode, accent = TileVividGreen) {
+                    // Capped at half the screen height, less the drawer's lip.
                     val maxGraphHeight = (configuration.screenHeightDp / 2).dp
                     Box(modifier = Modifier
                         .fillMaxWidth()
@@ -2272,7 +2331,7 @@ fun HabitGridScreen(
                 }
 
                 // Edit mode control bar — shown below grid when in edit mode
-                if (editMode) {
+                TailBottomDrawer(visible = editMode, accent = TileVividOrange) {
                     // A cell is a "real habit" only if it has a non-empty name.
                     // Empty-name entries are embedded placeholders (moved-away habits).
                     val selectedHabitAtIndex = if (selectedEditIndex >= 0 && selectedEditIndex < habits.size)

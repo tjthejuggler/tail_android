@@ -208,6 +208,12 @@ internal fun WidgetTriggerSection(
     onRequestUsageAccess: () -> Unit,
     widgetPersistentTimerHabits: Set<String> = emptySet(),
     onTogglePersistentTimer: (String) -> Unit = {},
+    /**
+     * Slot rendered right under the Persistent Timer row: the "Auto Start"
+     * toggle ([WidgetAutoStartToggle]). A slot (not two arguments) because
+     * EditBarHost, which fills this in, sits at the JVM method-size limit.
+     */
+    autoStartContent: @Composable () -> Unit = {},
     /** Trigger apps with the "Full-screen menu on bubble open" sub-option. */
     bubbleFullScreenApps: Set<String> = emptySet(),
     /** Called when the user toggles the full-screen menu sub-option (habitName, enabled). */
@@ -364,6 +370,11 @@ internal fun WidgetTriggerSection(
                 )
             }
 
+            // Auto Start sub-option: opening the trigger app starts this
+            // habit's timer by itself (unless one of the app's timers is
+            // already running).
+            autoStartContent()
+
             // Full-screen menu sub-option: keyed by TRIGGER APP, so every
             // habit sharing this habit's trigger app shares the same switch
             // state (turning it on/off for one flips it for all of them).
@@ -445,6 +456,62 @@ internal fun WidgetTriggerSection(
     }
 }
 
+
+/**
+ * The "▶️ Auto Start" sub-toggle of the Use Widget section: when on, the
+ * habit's bubble timer starts by itself each time the trigger app is opened
+ * (unless one of the app's timers is already running). Its own composable so
+ * [EditBarHost] can fill it in through [WidgetTriggerSection]'s
+ * `autoStartContent` slot with a single argument.
+ *
+ * @param triggerPackage The habit's trigger app, for its display label.
+ */
+@Composable
+internal fun WidgetAutoStartToggle(
+    enabled: Boolean,
+    triggerPackage: String?,
+    onToggle: () -> Unit
+) {
+    val context = LocalContext.current
+    // Resolve the trigger app's display label (same lookup as the section).
+    val triggerLabel = remember(triggerPackage) {
+        triggerPackage?.let { pkg ->
+            try {
+                val pm = context.packageManager
+                pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+            } catch (e: Exception) { pkg }
+        }
+    }
+
+    Spacer(modifier = Modifier.height(4.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = "▶️ Auto Start", color = Color(0xFFCCCCCC), fontSize = 12.sp)
+            Text(
+                text = if (enabled)
+                    "Timer starts by itself when $triggerLabel opens"
+                else
+                    "Start the timer yourself from the bubble",
+                color = if (enabled) Color(0xFF66BB6A) else Color(0xFF888888),
+                fontSize = 10.sp
+            )
+        }
+        Switch(
+            checked = enabled,
+            onCheckedChange = { onToggle() },
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color(0xFF44BBFF),
+                checkedTrackColor = Color(0xFF003355),
+                uncheckedThumbColor = Color(0xFF888888),
+                uncheckedTrackColor = Color(0xFF333333)
+            )
+        )
+    }
+}
 
 @Composable
 internal fun MediaSection(
@@ -2046,6 +2113,10 @@ internal fun EditModeControlBar(
     widgetPersistentTimerHabits: Set<String> = emptySet(),
     /** Called when the user toggles the "Persistent Timer" sub-option. */
     onTogglePersistentTimer: (String) -> Unit = {},
+    /** Content slot for the Use Widget section's "Auto Start" toggle
+     *  ([WidgetAutoStartToggle]) — one slot instead of two arguments, like
+     *  [pcWidgetContent], because EditBarHost sits at the JVM method-size limit. */
+    autoStartContent: @Composable () -> Unit = {},
     /** Trigger apps with the "Full-screen menu on bubble open" sub-option. */
     bubbleFullScreenApps: Set<String> = emptySet(),
     /** Called when the user toggles the full-screen menu sub-option (habitName, enabled). */
@@ -2106,6 +2177,8 @@ internal fun EditModeControlBar(
             .fillMaxWidth()
             .heightIn(max = 400.dp)
             .verticalScroll(rememberScrollState())
+            // The card frame lives on the drawer wrapper (TailBottomDrawer);
+            // this is only the edit bar's own warm fill inside it.
             .background(Color(0xFF1A1000))
             .padding(horizontal = 8.dp, vertical = 6.dp)
     ) {
@@ -3112,6 +3185,7 @@ internal fun EditModeControlBar(
                         onRequestUsageAccess = onRequestUsageAccess,
                         widgetPersistentTimerHabits = widgetPersistentTimerHabits,
                         onTogglePersistentTimer = onTogglePersistentTimer,
+                        autoStartContent = autoStartContent,
                         bubbleFullScreenApps = bubbleFullScreenApps,
                         onToggleFullScreenMenu = onToggleFullScreenMenu,
                         bubbleMultiTimerApps = bubbleMultiTimerApps,

@@ -101,9 +101,12 @@ async def _lifespan(_app: FastAPI):
         _replicator.start()
     if dev_jobs.JOBS.unavailable_reason() is None:   # only where OpenCode is installed
         dev_jobs.JOBS.start()
+        dev_jobs.DEPLOYER.start_once()      # installs what the phone missed, once it is back
+    dev_jobs.RESTARTS.start_once()          # restarts the bridge when asked and idle (bridge_restart.py)
     try:
         yield
     finally:
+        dev_jobs.DEPLOYER.stop()            # an install under way is ended and recorded
         dev_jobs.JOBS.shutdown()
         if _replicator is not None:
             _replicator.stop()
@@ -1156,7 +1159,8 @@ async def dev_job_followup(job_id: str, payload: Dict[str, Any],
     job's session — so it waits for a running job to finish its current turn.
 
     Body: {"text": "…", "app_version": "2026.12.22", "app_package": "com.example.tail",
-           "request_id": "<the phone item's id>"} — a retried request_id is
+           "request_id": "<the phone item's id>",
+           "images": [{name, data: base64}, …]} — a retried request_id is
     answered with the job it already made, and no queued job gets a note twice.
     """
     if dev_jobs.JOBS.status(job_id) is None:
@@ -1166,7 +1170,8 @@ async def dev_job_followup(job_id: str, payload: Dict[str, Any],
             job_id, payload.get("text"),
             {"app_version": payload.get("app_version") or payload.get("appVersion"),
              "app_package": payload.get("app_package") or payload.get("appPackage"),
-             "request_id": payload.get("request_id") or payload.get("requestId")})
+             "request_id": payload.get("request_id") or payload.get("requestId")},
+            payload.get("images"))
     except dev_jobs.Rejected as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except dev_jobs.Unavailable as exc:
@@ -1276,6 +1281,27 @@ def dev_job_approve(job_id: str, payload: Dict[str, Any], api_key: str = Securit
     dashboard.note("phone", "dev_job",
                    f"Approved OpenCode job {job_id}: {job['title'][:60]}",
                    {"job": job["id"], "parent": job_id})
+    return job
+
+
+@app.post("/api/v1/dev/jobs/{job_id}/commit", status_code=202, tags=["dev"])
+def dev_job_commit(job_id: str, api_key: str = Security(verify_key)):
+    """Commit a finished job's work again, on this machine — nothing pushed.
+
+    A job commits itself when it ends, through a commit job of its own
+    (dev_autocommit.py). When that run failed — an agent that is refused a
+    command stops, and the work stayed staged — this files it again, by the
+    job's id or the failed commit job's. The commit job goes ahead of the
+    jobs waiting on the project. 400 with the job's reason when there is
+    nothing to commit or it cannot be; 404 for an unknown job.
+    """
+    try:
+        job = dev_jobs.JOBS.recommit(job_id)
+    except dev_jobs.Rejected as exc:
+        code = 404 if str(exc).startswith("unknown job") else 400
+        raise HTTPException(status_code=code, detail=str(exc))
+    dashboard.note("laptop", "dev_job",
+                   f"Filed the commit of a finished job again: {job['title'][:60]}", {"job": job["id"]})
     return job
 
 

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""The single thread that runs queued dev jobs, oldest first.
+"""The thread that runs queued dev jobs: one at a time per project.
 
-One worker for every project: two agents in one checkout — or two Gradle
-installs onto the same phone — would collide, and the machine is the
-bottleneck anyway. Lives apart from dev_jobs.py only for size; the job
+Two agents in one checkout would collide, so a project runs one job at a
+time, oldest first — and only that project waits: a job on another app's
+checkout starts at once, whatever is running elsewhere. Each run has a
+thread of its own. Lives apart from dev_jobs.py only for size; the job
 states are defined here because both modules and the notification need them.
 """
 
@@ -12,7 +13,8 @@ from __future__ import annotations
 import subprocess
 import threading
 from datetime import datetime, timezone
-from typing import Any, Callable, Optional
+from contextlib import contextmanager
+from typing import Any, Callable, Dict, Iterator, Optional
 
 from dev_job_runner import terminate
 
@@ -35,7 +37,7 @@ def report(on_finish: Optional[Callable[[dict], None]], job: Optional[dict]) -> 
 
 
 class Worker(threading.Thread):
-    """Runs queued jobs one at a time, oldest first."""
+    """Runs queued jobs oldest first, one at a time per project."""
 
     def __init__(self, store, run_job: Callable[..., dict],
                  on_finish: Optional[Callable[[dict], None]] = None) -> None:
@@ -44,7 +46,10 @@ class Worker(threading.Thread):
         self._run_job = run_job
         self._on_finish = on_finish
         self.idle = threading.Condition()   # submit() creates under it → no lost wake-up
-        self._child: Optional[subprocess.Popen] = None
+        self._children: Dict[str, subprocess.Popen] = {}   # by job id: each run's process
+        self._running: Dict[str, str] = {}                  # project → the job it is running
+        self._held: set = set()                             # projects no job may start on (see hold)
+        self._runs: list = []                               # the threads of the runs, stopped with the worker
         self._stopped = False
         self._launched = False
 
@@ -56,15 +61,20 @@ class Worker(threading.Thread):
                 super().start()
 
     def stop(self) -> None:
-        """Interrupt the current run and stop. Returns once the worker has
-        recorded that run's outcome, so nothing is written after this."""
+        """Interrupt every run and stop. Returns once each run has recorded
+        its outcome, so nothing is written after this."""
         with self.idle:
             self._stopped = True
-            child = self._child
+            children = list(self._children.values())
+            runs = [t for t in self._runs if t.is_alive()]
             self.idle.notify_all()
-        terminate(child)
-        if self.is_alive() and threading.current_thread() is not self:
-            self.join(timeout=STOP_JOIN_SEC)
+        for child in children:
+            terminate(child)
+        if threading.current_thread() is not self:
+            if self.is_alive():
+                self.join(timeout=STOP_JOIN_SEC)
+            for run in runs:
+                run.join(timeout=STOP_JOIN_SEC)
 
     def interrupt(self, job_id: str) -> None:
         """Cancel a running job: flag it, then stop its process tree. The
@@ -74,12 +84,27 @@ class Worker(threading.Thread):
             if job is None or job.get("state") != RUNNING:
                 return
             self._store.update(job_id, cancel_requested=True)
-            child = self._child
+            child = self._children.get(job_id)
         terminate(child)
 
-    def _set_child(self, proc: Optional[subprocess.Popen]) -> None:
+    @contextmanager
+    def hold(self, project: str) -> Iterator[None]:
+        """No job starts on [project] until the block ends. Enter with
+        [idle] held, having found nothing of [project] running."""
+        self._held.add(project)
+        try:
+            yield
+        finally:
+            with self.idle:
+                self._held.discard(project)
+                self.idle.notify_all()
+
+    def _set_child(self, job_id: str, proc: Optional[subprocess.Popen]) -> None:
         with self.idle:
-            self._child = proc
+            if proc is None:
+                self._children.pop(job_id, None)
+            else:
+                self._children[job_id] = proc
             stopped = self._stopped
         if proc is not None and stopped:
             terminate(proc)   # stop() came while the run was starting: it must not outlive it
@@ -89,17 +114,33 @@ class Worker(threading.Thread):
             with self.idle:
                 if self._stopped:          # never start another job after stop()
                     return
-                job = self._store.next_queued()
+                busy = set(self._running) | self._held
+                job = self._store.next_queued(busy)   # oldest whose project is free
                 if job is None:
                     self.idle.wait(5)
                     continue
                 if not self._store.begin(job["id"]):   # cancelled while it waited
                     continue
+                self._running[job["project"]] = job["id"]
+                run = threading.Thread(target=self._finish, args=(job,), daemon=True,
+                                       name=f"dev-job-{job['id']}")
+                run.start()
+                self._runs = [t for t in self._runs if t.is_alive()] + [run]
+
+    def _finish(self, job: dict) -> None:
+        project = job["project"]
+        try:
             self._execute(job["id"])
+        finally:                            # a bug in _execute must not leave the project blocked
+            with self.idle:
+                if self._running.get(project) == job["id"]:
+                    del self._running[project]
+                self.idle.notify_all()
 
     def _execute(self, job_id: str) -> None:
         try:
-            outcome = self._run_job(self._store.record(job_id), set_child=self._set_child,
+            outcome = self._run_job(self._store.record(job_id),
+                                    set_child=lambda p: self._set_child(job_id, p),
                                     on_event=lambda p: self._store.touch(job_id, p),
                                     on_session=lambda s: self._store.update(job_id, session=s)) or {}
         except Exception as exc:  # a bug in the runner must not kill the worker

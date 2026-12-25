@@ -61,6 +61,7 @@ import logging
 import os
 import re
 import shutil
+import uuid
 from pathlib import Path
 from typing import Any, Callable, List, Optional
 
@@ -69,11 +70,13 @@ import dev_host
 import dev_job_notify
 import dev_snapshot
 import dev_projects
-from dev_job_prompt import (APPROVAL_TYPE, Project, approve_title, build_prompt, clean_followup, clean_notes,
-                            commit_prompt, followup_prompt, followup_title, job_title, restart_prompt)
+from dev_job_prompt import (APPROVAL_TYPE, Project, approve_title, build_prompt, clean_followup, clean_images, clean_notes,
+                            commit_prompt, follow_text, followup_prompt, followup_title, job_title, restart_prompt)
 from dev_store import COMMIT_KIND, HISTORY_MAX, JobStore   # HISTORY_MAX: the /jobs route bounds its limit with it
 from dev_job_runner import (AGENT, COMMIT_ONLY_RULES, COMMIT_RULES, MODEL, OPENCODE_BIN, TIMEOUT_SEC,
                              Runner, run_opencode)
+import bridge_restart
+import dev_deploy  # what the phone missed, installed once it is back
 from dev_worker import CANCELLED, FINISHED, QUEUED, RUNNING, Worker, now, report
 
 log = logging.getLogger(__name__)
@@ -127,6 +130,7 @@ class DevJobs:
                  agent: str = AGENT, model: str = MODEL, timeout: float = TIMEOUT_SEC,
                  commit_timeout: float = COMMIT_TIMEOUT_SEC,
                  on_finish: Optional[Callable[[dict], None]] = None,
+                 auto_commit: bool = False,
                  snapshotter: Callable[[Path, str], Optional[dict]] = dev_snapshot.take_if_repo,
                  reverter: Callable[[Path, str], List[str]] = dev_snapshot.revert,
                  preparer: Callable[[Project], List[str]] = dev_host.prepare,
@@ -144,7 +148,9 @@ class DevJobs:
         self._preparer = preparer
         self._lander = lander
         self._on_finish = on_finish
-        self.worker = Worker(store, self._run, on_finish)
+        self.auto_commit = auto_commit
+        self.worker = Worker(store, self._run,
+                             on_finish=self._finished if auto_commit else on_finish)
 
     def start(self) -> None:
         self.store.load()
@@ -153,11 +159,28 @@ class DevJobs:
     def shutdown(self) -> None:
         self.worker.stop()
 
+    def _finished(self, job: dict) -> None:
+        """The worker's on_finish hook where jobs commit themselves: the
+        user is told first, then the commit job is filed (dev_autocommit.py).
+        Filing must never break a job that has already ended."""
+        import dev_autocommit  # here, not above: it imports this module's names
+        report(self._on_finish, job)
+        if not dev_autocommit.wanted(job):
+            return
+        try:
+            dev_autocommit.file(self, job)
+        except Exception:  # noqa: BLE001
+            log.exception("could not file the commit of %s", job.get("id"))
+
+
     def _run(self, job: dict, **kw: Any) -> dict:
         """One job, start to finished. An approval commits and pushes; any
         other job is snapshotted first — unless its project has no git,
         which the agent is then told — and then runs."""
         if job.get("kind") == COMMIT_KIND:
+            if job.get("auto"):
+                import dev_autocommit   # as in _finished
+                return dev_autocommit.run(self, job, **kw)
             return self._run_commit(job, **kw)
         project = self._project_for(job)     # Unavailable → a clear failure, no traceback
         self._prepare(project)               # a clone brought forward, the phone attached
@@ -171,7 +194,7 @@ class DevJobs:
         if job.get("parent_id"):
             parent = self.store.record(job["parent_id"]) or {}
             session = parent.get("session")
-            text = job["notes"][0]["noteText"]
+            text = follow_text(job["notes"][0])
             # Decided here, not when the follow-up was filed: the parent may
             # still have been running then, and only now has a session to
             # continue (or not).
@@ -265,6 +288,9 @@ class DevJobs:
         notes = clean_notes(raw_notes)
         if not notes:
             raise Rejected("no usable notes — each needs a noteText")
+        for note in notes:                           # the pictures as files beside the job, and their paths in the note
+            if note.get("images"):
+                note["images"] = self._save_images(note["images"])
         with self.worker.idle:               # created under the lock the worker waits on
             again = self._already_filed(meta)   # one id racing itself makes one job
             if again is not None:
@@ -274,7 +300,24 @@ class DevJobs:
             self._wake()
         return job
 
-    def followup(self, job_id: str, raw_text: Any, meta: Optional[dict] = None) -> dict:
+    def _save_images(self, raw_images: Any) -> List[str]:
+        """The pictures of one note or follow-up written under the job store, in a
+        folder of their own, as their absolute paths — what the prompt names."""
+        try:
+            images = clean_images(raw_images)
+        except ValueError as exc:
+            raise Rejected(str(exc)) from None
+        folder = self.store.path.parent / "job-images" / uuid.uuid4().hex[:12]
+        folder.mkdir(parents=True, exist_ok=True)
+        paths: List[str] = []
+        for i, (name, data) in enumerate(images, 1):
+            path = folder / f"{i}-{name}"
+            path.write_bytes(data)
+            paths.append(str(path))
+        return paths
+
+    def followup(self, job_id: str, raw_text: Any, meta: Optional[dict] = None,
+                 raw_images: Any = None) -> dict:
         """A message about an existing job.
 
         While the job is still queued it becomes one more note for the same
@@ -301,6 +344,8 @@ class DevJobs:
             raise Rejected("that job was cancelled — start a new one instead")
         project = self._project_for(parent)
         note = {"noteType": FOLLOWUP_TYPE, "noteText": text, "added": meta["filed"]}
+        if raw_images:
+            note["images"] = self._save_images(raw_images)
         if meta.get("request_id"):
             note["id"] = meta["request_id"]
         if parent.get("state") == QUEUED:
@@ -344,8 +389,35 @@ class DevJobs:
     # commits the work of every job of that project not yet approved and
     # pushes; those jobs then carry `approved`, and it carries `commit`.
 
-    def _approval_blocker(self, job: dict) -> Optional[str]:
-        """Why [job] cannot be approved just now; None when it can."""
+    def recommit(self, job_id: str) -> dict:
+        """Ask again for the commit of a finished job — the one its own commit
+        job makes when it ends (dev_autocommit.py), for when that job failed:
+        an agent that was refused a command stops, and the work stayed
+        staged. [job_id] is the job or its failed commit job. Answered with
+        the commit job, queued; Rejected with the job's `auto_commit` reason
+        when there is nothing to commit or something stops it."""
+        import dev_autocommit   # as in _finished
+        job = self.store.record(job_id)
+        if job is None:
+            raise Rejected(f"unknown job {job_id!r}")
+        if job.get("kind") == COMMIT_KIND:
+            job_id = job["parent_id"]
+            job = self.store.record(job_id)
+        if not dev_autocommit.wanted(job):
+            if (job or {}).get("approved"):
+                raise Rejected("its work is already committed")
+            raise Rejected("this is not a finished job with work of its own to commit")
+        made = dev_autocommit.file(self, job)
+        if made is None:
+            why = (self.store.record(job_id).get("auto_commit") or {}).get("reason")
+            raise Rejected(why or "nothing is left to commit")
+        return self.store.get(made["id"])
+
+    def _approval_blocker(self, job: dict, automatic: bool = False) -> Optional[str]:
+        """Why [job] cannot be approved just now; None when it can. With
+        [automatic] (the bridge filing the commit as the job ends,
+        dev_autocommit.py) another job waiting on the project is no stopper:
+        the commit job goes ahead of it in the queue."""
         if job.get("kind") == COMMIT_KIND:
             return "a commit job is not work to approve"
         if job.get("state") not in FINISHED:
@@ -359,7 +431,7 @@ class DevJobs:
         running = self.store.approving(job["id"])
         if running is not None:
             return f"its approval is {running['state']}"
-        other = self.store.active_in(job["project"])
+        other = None if automatic else self.store.active_in(job["project"])
         if other is not None:
             return (f"“{other['title'][:60]}” is still {other['state']} on {other['project']} — "
                     "approve once it has finished")
@@ -371,12 +443,12 @@ class DevJobs:
         "what changed" is measured against."""
         return next((j["snapshot"]["sha"] for j in covered if (j.get("snapshot") or {}).get("sha")), None)
 
-    def _why_not(self, job: dict) -> tuple:
+    def _why_not(self, job: dict, automatic: bool = False) -> tuple:
         """(Why [job] cannot be approved — None when it can —, the jobs an
         approval would commit, and the plan: files, branch, what is unpushed.)
         The same answer for the preview the phone shows and for the request
         that follows it, so what the user saw is what is checked."""
-        reason = self._approval_blocker(job)
+        reason = self._approval_blocker(job, automatic)
         if reason:
             return reason, [], {}
         try:
@@ -619,15 +691,16 @@ class DevJobs:
             raise Rejected(why)
         undone = None
         if revert:
-            with self.worker.idle:                 # no job starts, none is running
+            with self.worker.idle:                 # nothing of this project runs or starts meanwhile
                 active = self.store.active_in(job["project"])
                 if active is not None:
                     raise Rejected(f"“{active['title'][:60]}” is {active['state']} on "
                                    f"{active['project']} — wait until it has finished")
-                try:
-                    undone = self._reverter(self._project_for(job).directory, job["snapshot"]["sha"])
-                except (Unavailable, dev_snapshot.SnapshotError) as exc:
-                    raise Rejected(f"nothing was deleted — the changes could not be reverted: {exc}") from None
+                with self.worker.hold(job["project"]):   # other projects keep running
+                    try:
+                        undone = self._reverter(self._project_for(job).directory, job["snapshot"]["sha"])
+                    except (Unavailable, dev_snapshot.SnapshotError) as exc:
+                        raise Rejected(f"nothing was deleted — the changes could not be reverted: {exc}") from None
         ids = self.store.remove(job_id)
         return {"deleted": ids, "reverted": len(undone) if undone is not None else None,
                 "paths": (undone or [])[:DELETE_FILES]}
@@ -720,4 +793,21 @@ def _aside(commit: dict, track: str) -> str:
 # the file in ~/.config/tail_bridge, DEV_PROJECTS_JSON, or Tail alone.
 REGISTRY = dev_projects.Registry(seed=os.environ.get("DEV_PROJECTS_JSON"))
 JOBS = DevJobs(JobStore(STORE_PATH, on_snapshot_drop=_forget_snapshot), REGISTRY,
-               on_finish=dev_job_notify.report_finished)
+               on_finish=dev_job_notify.report_finished,
+               auto_commit=os.environ.get("DEV_AUTO_COMMIT", "1") != "0")   # off: DEV_AUTO_COMMIT=0
+
+
+def _job_busy(project: str) -> bool:
+    """Whether a job is queued or running on [project]: its tree is being worked on."""
+    counts = JOBS.store.active_counts().get(project) or {}
+    return bool(counts.get("running") or counts.get("queued"))
+
+
+# Started from the app's lifespan, next to the worker (bridge_server.py).
+# The deployer never installs on a project a job is working on; the restart
+# watcher waits until no job is and no install is under way.
+DEPLOYER = dev_deploy.Deployer(REGISTRY, dev_deploy.DeployQueue(), is_busy=_job_busy,
+                               report=dev_deploy.report)
+RESTARTS = bridge_restart.RestartWatcher(
+    is_idle=lambda: not DEPLOYER.installing
+    and not any(_job_busy(name) for name in REGISTRY.names()))

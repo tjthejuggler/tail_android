@@ -124,6 +124,22 @@ class MainActivity : ComponentActivity() {
      *  so the bump disposes and recreates the grid — dropping all
      *  composable-local dialog / popup state that the ViewModel can't
      *  reach. */
+    /** One-shot marker: the map was opened by ROTATING the phone to landscape
+     *  on the plain grid (2026-12-24), not by tapping the map button. Set
+     *  just before `navigate(ROUTE_MAP)`; MapScreen consumes it on entry and
+     *  then follows the sensor back — turning to portrait again pops the map
+     *  and returns to the grid that was showing. */
+    object MapEntry {
+        @Volatile private var byRotation = false
+        fun markByRotation() { byRotation = true }
+        /** Reads and clears. */
+        fun consumeByRotation(): Boolean {
+            val v = byRotation
+            byRotation = false
+            return v
+        }
+    }
+
     object HomeResetSignal {
         private val _generation = androidx.compose.runtime.mutableIntStateOf(0)
         val generation: Int get() = _generation.intValue
@@ -582,6 +598,10 @@ private fun TailApp(
                         adviceViewModel = adviceViewModel,
                         onNavigateToSettings = { navController.navigate(ROUTE_SETTINGS) },
                         onNavigateToMap = { navController.navigate(ROUTE_MAP) },
+                        onRotateToMap = {
+                            MainActivity.MapEntry.markByRotation()
+                            navController.navigate(ROUTE_MAP)
+                        },
                         onNavigateToAppStats = {
                             navController.navigate(MainActivity.ROUTE_APP_STATS)
                         }
@@ -589,10 +609,14 @@ private fun TailApp(
                 }
             }
             composable(ROUTE_MAP) {
+                // Consumed once per entry: survives the config changes the
+                // map itself triggers, and a later button entry is unmarked.
+                val byRotation = remember { MainActivity.MapEntry.consumeByRotation() }
                 MapScreen(
                     viewModel = viewModel,
                     onNavigateBack = { navController.popBackStack() },
-                    onNavigateToStats = { navController.navigate(ROUTE_MAP_STATS) }
+                    onNavigateToStats = { navController.navigate(ROUTE_MAP_STATS) },
+                    enteredByRotation = byRotation
                 )
             }
             composable(ROUTE_MAP_STATS) {

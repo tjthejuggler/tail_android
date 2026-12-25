@@ -118,7 +118,7 @@ class JobStore:
                 log.warning("could not delete snapshot ref %s: %s", snap.get("ref"), exc)
 
     def create(self, project: str, title: str, notes: List[dict], meta: dict, prompt: str,
-               kind: str = "job", parent_id: Optional[str] = None) -> dict:
+               kind: str = "job", parent_id: Optional[str] = None, auto: bool = False) -> dict:
         with self._lock:
             self._ensure()
             stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -128,6 +128,8 @@ class JobStore:
                    "finished": None, "session": None, "reply": None, "error": None,
                    "progress": None, "snapshot": None, "meta": meta, "notes": notes,
                    "prompt": prompt}
+            if auto:
+                job["auto"] = True        # the bridge filed it: nobody asked from the phone
             self._jobs.append(job)
             self._save()
             return self._view(job)
@@ -255,10 +257,17 @@ class JobStore:
             return {**self._view(job), "notes": job.get("notes") or [],
                     "prompt": job.get("prompt") or ""}
 
-    def next_queued(self) -> Optional[dict]:
+    def next_queued(self, busy_projects: Optional[set] = None) -> Optional[dict]:
+        """The oldest queued job whose project is not in [busy_projects]:
+        one job at a time per project, and no project holds up another."""
+        busy_projects = busy_projects or set()
         with self._lock:
             self._ensure()
-            return next((j for j in self._jobs if j.get("state") == QUEUED), None)
+            waiting = [j for j in self._jobs if j.get("state") == QUEUED
+                       and j.get("project") not in busy_projects]
+            # A commit job goes first: it is short, and it must land before
+            # the next job of its project starts on top of uncommitted work.
+            return min(waiting, key=lambda j: j.get("kind") != COMMIT_KIND, default=None)
 
     def active_counts(self) -> Dict[str, Dict[str, int]]:
         """Per project, how many jobs are running and how many are queued."""
@@ -339,11 +348,15 @@ class JobStore:
         state = job.get("state")
         ahead = 0
         if state == QUEUED:
-            ahead = sum(1 for j in self._jobs if j.get("state") == RUNNING)
+            # Only this project's jobs are ahead of it: another project's
+            # running job holds nothing up.
+            project = job.get("project")
+            ahead = sum(1 for j in self._jobs
+                        if j is not job and j.get("project") == project and j.get("state") == RUNNING)
             for other in self._jobs:
                 if other is job:
                     break
-                if other.get("state") == QUEUED:
+                if other.get("state") == QUEUED and other.get("project") == project:
                     ahead += 1
         notes = job.get("notes") or []
         view = {

@@ -211,8 +211,15 @@ def stage(repo: Path, paths: Sequence[str]) -> None:
         _git(repo, "add", "--all", "--", *paths[start:start + STAGE_CHUNK], env=env)
 
 
+def on_remote(repo: Path, sha: str) -> Optional[bool]:
+    """Whether [sha] is on some remote-tracking branch of this checkout: it
+    was pushed, by whoever. None when git could not say."""
+    out = _git(_root(repo), "branch", "-r", "--contains", sha, check=False)
+    return bool(out.strip()) if out is not None else None
+
+
 def preview(repo: Path, baseline: Optional[str], place: Optional[dict] = None,
-            track: str = "") -> dict:
+            track: str = "", pushing: bool = True) -> dict:
     """Everything the phone shows before approving — the files, the branch,
     what is not on the remote yet — and ``blocked``: why nothing may be
     committed (None when it may). Warnings are things to know, not stoppers.
@@ -222,6 +229,8 @@ def preview(repo: Path, baseline: Optional[str], place: Optional[dict] = None,
     ``track`` is set for a checkout that follows a branch of its remote
     (dev_host.land): there a remote that has moved is no reason to stop —
     the commit is put on top of the newer commits when it is landed.
+    With [pushing] off (a commit that stays on this machine — dev_autocommit.py)
+    the remote is neither asked nor a reason to stop.
     """
     repo = Path(repo)
     place = place or where(repo)
@@ -244,14 +253,16 @@ def preview(repo: Path, baseline: Optional[str], place: Optional[dict] = None,
               else "this repository has no commits yet, so there is nothing to add an approval to — "
                    "make its first commit on the laptop")
         return out
-    if not place["remote"]:
+    if not pushing:
+        pass          # nothing will be pushed: the remote is not the run's to consult
+    elif not place["remote"]:
         out["warnings"].append("the repository has no remote: the commit stays on this machine")
     else:
         unreachable = fetch(repo, place["remote"])
         if unreachable:
             out["warnings"].append(unreachable)
     tracking = _tracking(place)
-    if tracking and place["head"]:
+    if pushing and tracking and place["head"]:
         if _git(repo, "rev-parse", "--verify", "--quiet", f"{tracking}^{{commit}}", check=False) is not None:
             out["unpushed"] = _count(repo, f"{tracking}..HEAD")
             out["remote_ahead"] = _count(repo, f"HEAD..{tracking}")
@@ -299,6 +310,30 @@ def tip(repo: Path) -> dict:
     line = _git(_root(repo), "log", "-1", "--format=%h%x00%s", check=False)
     sha, _, subject = (line or "").strip().partition("\0")
     return {"sha": sha or None, "subject": subject or None}
+
+
+def relation(repo: Path, before: Optional[str], after: Optional[str]) -> str:
+    """How the tip [after] stands to the tip [before] it — git's own answer,
+    where a count of commits cannot tell: an amended commit and a new one
+    are both "one commit different". One of:
+
+    - ``"same"``: nothing moved (or there was and is nothing to compare);
+    - ``"amended"``: a different commit on the same parent — the one before
+      it was rewritten (the first commit of a repository: rewritten too);
+    - ``"added"``: [before] is an ancestor of [after] — commits on top;
+    - ``"rewritten"``: none of these — history was replaced.
+    """
+    repo = _root(repo)
+    if not before or not after:
+        return "same"
+    after_sha = (_git(repo, "rev-parse", "--verify", "--quiet", f"{after}^{{commit}}", check=False) or "").strip()
+    if not after_sha or after_sha == before:
+        return "same"
+    if (_git(repo, "merge-base", "--is-ancestor", before, after_sha, check=False)) is not None:
+        return "added"
+    old_parent = (_git(repo, "rev-parse", "--verify", "--quiet", f"{before}^", check=False) or "").strip()
+    new_parent = (_git(repo, "rev-parse", "--verify", "--quiet", f"{after_sha}^", check=False) or "").strip()
+    return "amended" if old_parent == new_parent else "rewritten"
 
 
 def verify(repo: Path, before: dict, paths: Sequence[str]) -> dict:

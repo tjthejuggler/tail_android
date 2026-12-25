@@ -110,6 +110,7 @@ import com.example.tail.ui.viewmodel.toggleVoiceSubtype
 import com.example.tail.ui.viewmodel.toggleVoiceTrigger
 import com.example.tail.ui.viewmodel.toggleWeightsHabit
 import com.example.tail.ui.viewmodel.toggleWidgetPersistentTimer
+import com.example.tail.ui.viewmodel.toggleWidgetAutoStart
 import com.example.tail.ui.viewmodel.toggleWidgetTrigger
 import com.example.tail.ui.viewmodel.unhideTextOptionGrouping
 import com.example.tail.ui.viewmodel.hasUsageAccess
@@ -172,28 +173,8 @@ internal fun EditBarHost(
     val timestampScope = rememberCoroutineScope()
 
     // ── Text-input options editor popup state ─────────────────────────────
-    // Non-null = the popup is open for this habit; the inventory holds the
-    // decomposed singles + groupings with usage counts, reloaded after every
-    // rename/hide so the lists stay accurate. Descriptions and hidden sets
-    // come live from settings (never stale).
-    var optionsEditorHabit by remember { mutableStateOf<String?>(null) }
-    var optionsEditorSingles by remember {
-        mutableStateOf<List<Pair<String, Int>>>(emptyList())
-    }
-    var optionsEditorGroupings by remember {
-        mutableStateOf<List<Pair<String, Int>>>(emptyList())
-    }
-
-    fun reloadOptionsEditor(habitName: String) {
-        viewModel.loadTextOptionInventory(habitName) { inventory ->
-            optionsEditorSingles = inventory.singles
-            optionsEditorGroupings = inventory.groupings
-        }
-    }
-
-    // Characteristics editor state (definitions + per-option tagging)
-    var characteristicsEditorHabit by remember { mutableStateOf<String?>(null) }
-    var characteristicsEditorSingles by remember { mutableStateOf<List<String>>(emptyList()) }
+    // Lives in [TextEditorsState] (see its note on the JVM method-size limit).
+    val editors = remember { TextEditorsState(viewModel) }
 
     EditModeControlBar(
         selectedIndex = selectedEditIndex,
@@ -256,17 +237,9 @@ internal fun EditBarHost(
         onSetComboMembers = { name, members -> viewModel.setComboHabitMembers(name, members) },
         onToggleTextInput = { name -> viewModel.toggleTextInput(name) },
         onToggleTextInputOptions = { name -> viewModel.toggleTextInputOptions(name) },
-        onEditTextInputOptions = { name ->
-            optionsEditorHabit = name
-            reloadOptionsEditor(name)
-        },
+        onEditTextInputOptions = { name -> editors.editOptions(name) },
         onToggleTextInputCharacteristics = { name -> viewModel.toggleTextInputCharacteristics(name) },
-        onEditTextInputCharacteristics = { name ->
-            characteristicsEditorHabit = name
-            viewModel.loadTextOptionInventory(name) { inventory ->
-                characteristicsEditorSingles = inventory.singles.map { it.first }
-            }
-        },
+        onEditTextInputCharacteristics = { name -> editors.editCharacteristics(name) },
         onToggleSharableText = { name -> viewModel.toggleSharableText(name) },
         onPickTextInputFile = onPickTextInputFile,
         onCreateTextInputFile = onCreateTextInputFile,
@@ -566,6 +539,18 @@ internal fun EditBarHost(
         onSetWidgetTriggerApp = onPickWidgetTriggerApp,
         widgetPersistentTimerHabits = settings.widgetPersistentTimerHabits,
         onTogglePersistentTimer = { name -> viewModel.toggleWidgetPersistentTimer(name) },
+        // Auto Start toggle (Use Widget section) — a content slot like the
+        // two above: EditBarHost is at the JVM method-size limit and cannot
+        // take two more explicit arguments.
+        autoStartContent = {
+            if (selectedHabitName != null) {
+                WidgetAutoStartToggle(
+                    enabled = selectedHabitName in settings.widgetAutoStartHabits,
+                    triggerPackage = settings.widgetTriggerApps[selectedHabitName],
+                    onToggle = { viewModel.toggleWidgetAutoStart(selectedHabitName) }
+                )
+            }
+        },
         bubbleFullScreenApps = settings.bubbleFullScreenApps,
         onToggleFullScreenMenu = { name, enabled ->
             viewModel.setBubbleFullScreenMenu(name, enabled)
@@ -611,15 +596,54 @@ internal fun EditBarHost(
     EditBarTextPopups(
         viewModel = viewModel,
         settings = settings,
-        optionsEditorHabit = optionsEditorHabit,
-        optionsEditorSingles = optionsEditorSingles,
-        optionsEditorGroupings = optionsEditorGroupings,
-        characteristicsEditorHabit = characteristicsEditorHabit,
-        characteristicsEditorSingles = characteristicsEditorSingles,
-        reloadOptionsEditor = { reloadOptionsEditor(it) },
-        onCloseOptionsEditor = { optionsEditorHabit = null },
-        onCloseCharacteristicsEditor = { characteristicsEditorHabit = null }
+        optionsEditorHabit = editors.optionsHabit,
+        optionsEditorSingles = editors.optionsSingles,
+        optionsEditorGroupings = editors.optionsGroupings,
+        characteristicsEditorHabit = editors.characteristicsHabit,
+        characteristicsEditorSingles = editors.characteristicsSingles,
+        reloadOptionsEditor = { editors.reloadOptions(it) },
+        onCloseOptionsEditor = { editors.optionsHabit = null },
+        onCloseCharacteristicsEditor = { editors.characteristicsHabit = null }
     )
+}
+
+/**
+ * State of the edit bar's two text-input editor popups (the options editor
+ * and the characteristics editor), held in one object instead of five
+ * `remember` blocks inside [EditBarHost] (2026-12-25): the next content
+ * slot pushed that composable's body past the JVM's 64 KB method limit.
+ *
+ * Non-null `optionsHabit` / `characteristicsHabit` = that popup is open for
+ * this habit. The options inventory holds the decomposed singles + groupings
+ * with usage counts, reloaded after every rename/hide so the lists stay
+ * accurate. Descriptions and hidden sets come live from settings (never
+ * stale) where the popup reads them.
+ */
+private class TextEditorsState(private val viewModel: HabitViewModel) {
+    var optionsHabit by mutableStateOf<String?>(null)
+    var optionsSingles by mutableStateOf<List<Pair<String, Int>>>(emptyList())
+    var optionsGroupings by mutableStateOf<List<Pair<String, Int>>>(emptyList())
+    var characteristicsHabit by mutableStateOf<String?>(null)
+    var characteristicsSingles by mutableStateOf<List<String>>(emptyList())
+
+    fun editOptions(habitName: String) {
+        optionsHabit = habitName
+        reloadOptions(habitName)
+    }
+
+    fun reloadOptions(habitName: String) {
+        viewModel.loadTextOptionInventory(habitName) { inventory ->
+            optionsSingles = inventory.singles
+            optionsGroupings = inventory.groupings
+        }
+    }
+
+    fun editCharacteristics(habitName: String) {
+        characteristicsHabit = habitName
+        viewModel.loadTextOptionInventory(habitName) { inventory ->
+            characteristicsSingles = inventory.singles.map { it.first }
+        }
+    }
 }
 
 /**

@@ -23,8 +23,10 @@ from pathlib import Path
 
 import dev_snapshot
 from dev_worker import CANCELLED, DONE, FAILED, QUEUED, RUNNING
+import dev_job_prompt as prompt
+import dev_projects
 from dev_jobs import Rejected, DevJobs, JobStore
-from test_dev_jobs import DevJobsBase, _wait_for, _wait_state, fake_snapshot
+from test_dev_jobs import DevJobsBase, _wait_for, _wait_state, fake_snapshot, _note
 
 
 class FollowUpTest(DevJobsBase):
@@ -116,6 +118,80 @@ class FollowUpTest(DevJobsBase):
         self.assertIn("cancelled", str(cm.exception))
         self.assertEqual(self.calls, [])
 
+
+class OneProjectDoesNotWaitForAnotherTest(DevJobsBase):
+    """Filed from the phone (2026-12-25): a job on one app sat queued only
+    because another app had a job running."""
+
+    def test_a_job_starts_while_another_projects_job_is_still_running(self):
+        release, started = threading.Event(), threading.Event()
+
+        def gated(job=None, **kw):
+            with self.lock:
+                self.live += 1
+                self.max_live = max(self.max_live, self.live)
+            try:
+                self.calls.append({**kw, "job": job})
+                if kw["project"].name == "tail":
+                    started.set()
+                    release.wait(5)
+                return {"session": "ses_" + kw["title"], "reply": "done", "error": None}
+            finally:
+                with self.lock:
+                    self.live -= 1
+
+        (Path(self.tmp.name) / "wags").mkdir()
+        self.jobs.registry = dev_projects.Registry.in_memory({
+            "tail": prompt.Project("tail", Path(self.tmp.name) / "tail", "DO: install"),
+            "wags": prompt.Project("wags", Path(self.tmp.name) / "wags", "DO: install")})
+        self.jobs._runner = gated
+        long_one = self._submit()
+        self.assertTrue(started.wait(5))
+        elsewhere = self._submit(project="wags")
+        final = _wait_for(self.jobs.store, elsewhere["id"])   # does not wait for the long one
+        self.assertEqual(final["state"], DONE)
+        self.assertEqual(self.jobs.status(long_one["id"])["state"], RUNNING)
+        self.assertEqual(self.max_live, 2)
+        release.set()
+        self.assertEqual(_wait_for(self.jobs.store, long_one["id"])["state"], DONE)
+
+    def test_two_jobs_of_one_project_still_run_one_at_a_time(self):
+        self.jobs.shutdown()
+        first = self._submit()
+        second = self._submit([_note("and the spacing after it")])
+        again = DevJobs(JobStore(self.jobs.store.path), self.jobs.registry,
+                        runner=self.jobs._runner, opencode=Path(sys.executable),
+                        snapshotter=fake_snapshot)
+        again.start()
+        _wait_for(again.store, second["id"])
+        self.assertEqual(self.max_live, 1)
+        self.assertLess([c["title"] for c in self.calls].index(first["title"]),
+                        [c["title"] for c in self.calls].index(second["title"]))
+
+    def test_cancelling_one_of_two_running_jobs_leaves_the_other_alone(self):
+        procs = []
+
+        def hanging(job=None, set_child=None, **kw):
+            proc = subprocess.Popen(["sleep", "30"])
+            procs.append(proc)
+            set_child(proc)
+            proc.wait()
+            set_child(None)
+            return {"session": None, "reply": None, "error": "opencode exited with code -9"}
+
+        (Path(self.tmp.name) / "wags").mkdir()
+        self.jobs.registry = dev_projects.Registry.in_memory({
+            "tail": prompt.Project("tail", Path(self.tmp.name) / "tail", "DO: install"),
+            "wags": prompt.Project("wags", Path(self.tmp.name) / "wags", "DO: install")})
+        self.jobs._runner = hanging
+        first = self._submit()
+        second = self._submit(project="wags")
+        _wait_state(self.jobs.store, first["id"], RUNNING)
+        _wait_state(self.jobs.store, second["id"], RUNNING)
+        self.jobs.cancel(first["id"])
+        self.assertEqual(_wait_for(self.jobs.store, first["id"])["state"], CANCELLED)
+        self.assertIsNone(self.jobs.store.record(second["id"]).get("finished"))
+        self.assertEqual(self.jobs.status(second["id"])["state"], RUNNING)
 
 class CancelTest(DevJobsBase):
 

@@ -1,7 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
-    <style name="Theme.Tail" parent="android:Theme.Material.Light.NoActionBar" />
+    <!-- windowBackground is BLACK (2026-12-24): every Tail screen is dark,
+         and the light default showed through as a white flash whenever no
+         composable covered the window for a frame (screen-to-screen fades,
+         the rotation into and out of the map). -->
+    <style name="Theme.Tail" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
 
     <!--
         Transparent theme for ShareTextActivity.

@@ -13,6 +13,9 @@
     -->
     <style name="Theme.Tail" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_icon</item>
+        <!-- Same black window background as the base theme (a style with the
+             same name replaces, not extends, the values/ one). -->
+        <item name="android:windowBackground">@android:color/black</item>
     </style>
 
 </resources>

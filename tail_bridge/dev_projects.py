@@ -44,7 +44,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
-from dev_job_prompt import DEFAULT_DONE, Project, load_projects
+from dev_job_prompt import Project, default_done, load_projects
 
 log = logging.getLogger(__name__)
 
@@ -203,7 +203,10 @@ class Registry:
     def _save(self) -> None:
         if self.path is None:
             return
-        data = {name: {"dir": str(p.directory), "done": p.done, "packages": list(p.packages),
+        # A project on the default definition of done is stored without one,
+        # so an edit to the default reaches it too; only a text of its own is kept.
+        data = {name: {"dir": str(p.directory), "packages": list(p.packages),
+                       **({"done": p.done} if p.done != default_done(name) else {}),
                        **({"track": p.track} if p.track else {})}
                 for name, p in self.projects.items()}
         try:
@@ -326,7 +329,7 @@ class Registry:
         base, name, n = candidate["name"], candidate["name"], 2
         while name in self.projects and str(self.projects[name].directory) != candidate["directory"]:
             name, n = f"{base}-{n}", n + 1
-        project = Project(name, Path(candidate["directory"]), DEFAULT_DONE)
+        project = Project(name, Path(candidate["directory"]), default_done(name))
         self.projects[name] = project
         log.info("registered dev project %s at %s", name, candidate["directory"])
         return project

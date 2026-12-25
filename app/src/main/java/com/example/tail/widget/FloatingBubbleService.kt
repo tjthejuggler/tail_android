@@ -681,6 +681,9 @@ class FloatingBubbleService : Service() {
         if (bubbleView == null) {
             refreshMultiTimerConfig()
             showBubble()
+            // "Auto Start" sub-option: start an auto-start habit's timer
+            // without waiting for a tap.
+            maybeAutoStartTimer()
             // Opt-in subsetting: a fresh stint over a trigger app with no
             // timer running can open the full-screen "start a session?"
             // overlay (the bubble menu's options, big-screen edition).
@@ -1790,6 +1793,36 @@ class FloatingBubbleService : Service() {
             val s = settings ?: settingsRepo.settingsFlow.first()
             multiTimerAppsCache = s.bubbleMultiTimerApps
             triggerAppsCache = s.widgetTriggerApps
+        }
+    }
+
+    /**
+     * Starts the timer of the first "Auto Start" habit on this trigger app
+     * when the bubble just opened and nothing is running yet. Deliberately
+     * skipped when the app's full-screen menu would prompt anyway (both
+     * competing for the same fresh stint), over the Chess app, and while a
+     * multi-timer group or another of the app's timers is already live. The
+     * bubble stays the user's afterwards: stopping the timer from it does
+     * not restart anything until the app is reopened.
+     */
+    private fun maybeAutoStartTimer() {
+        if (chessReadinessActive) return
+        val generation = startGeneration
+        serviceScope.launch {
+            val settings = settingsRepo.settingsFlow.first()
+            val triggerPkg = settings.widgetTriggerApps.entries
+                .firstOrNull { it.key in triggerHabitNames }?.value
+            val candidate = triggerHabitNames.firstOrNull { it in settings.widgetAutoStartHabits }
+            // Decided on the main thread against the LIVE state, so a config
+            // read racing a re-purposed or re-hidden bubble starts nothing.
+            handler.post autoStart@{
+                if (generation != startGeneration || bubbleView == null) return@autoStart
+                if (candidate == null || triggerPkg == null) return@autoStart
+                if (triggerPkg in settings.bubbleFullScreenApps) return@autoStart
+                if (triggerHabitNames.any { WidgetTimerStore.isTimerRunning(this@FloatingBubbleService, it) }) return@autoStart
+                if (multiModeLive()) return@autoStart
+                startTimerForHabit(candidate)
+            }
         }
     }
 

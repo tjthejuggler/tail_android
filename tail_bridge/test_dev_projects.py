@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Optional
 
 import dev_projects
-from dev_job_prompt import DEFAULT_DONE
+from dev_job_prompt import default_done
 
 
 def make_project(root: Path, relative: str, application_id: Optional[str] = None,
@@ -97,7 +97,7 @@ class RegistryTest(unittest.TestCase):
         wags = registry.link("com.example.wags", directory=str(self.wags))
         self.assertEqual(wags.name, "wags")
         self.assertEqual(wags.directory, self.wags)
-        self.assertEqual(wags.done, DEFAULT_DONE)
+        self.assertEqual(wags.done, default_done('wags'))
         # a taken name gets a number rather than stealing the other project's
         make_project(self.root, "Other/wags", "com.example.other.wags")
         registry.roots = (self.root / "Studio", self.root / "Other")

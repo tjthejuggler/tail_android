@@ -29,6 +29,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -39,6 +47,12 @@ import com.example.tail.data.HabitNotification
 import com.example.tail.data.tailcue.TailCue
 import com.example.tail.notify.TailCueFeedback
 import com.example.tail.ui.grid.MovieMinutesWheelRow
+import com.example.tail.ui.theme.TailDialogTitle
+import com.example.tail.ui.theme.TailFieldLabel
+import com.example.tail.ui.theme.TailSurfaces
+import com.example.tail.ui.theme.tailChip
+import com.example.tail.ui.theme.tailPanel
+import com.example.tail.ui.theme.tailWell
 import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.launch
@@ -65,65 +79,202 @@ fun NotificationsDialog(
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
-                .background(Color(0xFF1E1E22), RoundedCornerShape(16.dp))
-                .border(1.dp, Color(0xFF3A3A40), RoundedCornerShape(16.dp))
+                .shadow(16.dp, TailSurfaces.PanelShape, clip = false, ambientColor = Color.Black.copy(alpha = 0.6f))
+                .tailPanel(accent = TailSurfaces.Blue)
                 .padding(16.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    text = "🔔 Notifications",
-                    color = Color(0xFF66CCFF),
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(modifier = Modifier.weight(1f))
-                Text(
-                    text = if (notifications.isEmpty()) "" else "${notifications.size} waiting",
-                    color = Color(0xFF888888),
-                    fontSize = 12.sp
+                TailDialogTitle(
+                    title = "🔔 Notifications",
+                    accent = TailSurfaces.Blue,
+                    subtitle = if (notifications.isEmpty()) "Inbox" else "${notifications.size} waiting"
                 )
             }
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             if (notifications.isEmpty()) {
-                Text(
-                    text = "Nothing to answer — you're all caught up.",
-                    color = Color(0xFF999999),
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(vertical = 20.dp)
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tailWell()
+                        .padding(vertical = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .tailChip(TailSurfaces.Green, RoundedCornerShape(50))
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    ) { Text("✓", color = TailSurfaces.Green, fontSize = 15.sp, fontWeight = FontWeight.Bold) }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "All caught up",
+                        color = TailSurfaces.TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Nothing needs an answer.",
+                        color = TailSurfaces.TextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
             } else {
                 Column(
                     modifier = Modifier
-                        .heightIn(max = 420.dp)
+                        .heightIn(max = 440.dp)
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    notifications.forEach { ask ->
-                        if (ask.id.startsWith(TailCue.ASK_PREFIX)) {
-                            CueWarningRow(ask = ask)
-                        } else {
-                            NotificationAskRow(
-                                ask = ask,
-                                onAnswer = onAnswer,
-                                onOpenAppStats = onOpenAppStats
+                    notificationSections(notifications).forEach { section ->
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            TailFieldLabel(
+                                text = "${section.label} · ${section.items.size}",
+                                accent = section.accent
                             )
+                            // Each section sits in a recessed well, so the
+                            // raised cards inside read as sitting in a pocket.
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(TailSurfaces.WellShape)
+                                    // Keep the cards' shadows inside the well,
+                                    // so they cannot poke out past its corners.
+                                    .tailWell(section.accent, edgeAlpha = 0.3f)
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                section.items.forEach { ask ->
+                                    when (section.kind) {
+                                        SectionKind.CUE -> CueWarningRow(ask = ask)
+                                        else -> NotificationAskRow(
+                                            ask = ask,
+                                            onAnswer = onAnswer,
+                                            onOpenAppStats = onOpenAppStats
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
             TextButton(
                 onClick = onDismiss,
                 modifier = Modifier.align(Alignment.End)
             ) {
-                Text("Close", color = Color(0xFF888888), fontSize = 13.sp)
+                Text("Close", color = TailSurfaces.TextSecondary, fontSize = 13.sp)
             }
         }
+    }
+}
+
+private enum class SectionKind { QUESTION, NOTICE, CUE }
+
+private class NotificationSection(
+    val kind: SectionKind,
+    val label: String,
+    val accent: Color,
+    val items: List<HabitNotification>
+)
+
+/**
+ * Splits the inbox into the three kinds of thing that can land here, most
+ * urgent first: asks that change a habit when answered, one-tap notices
+ * and warnings, and TailCue predictions that only take feedback.
+ */
+private fun notificationSections(notifications: List<HabitNotification>): List<NotificationSection> {
+    val cue = notifications.filter { it.id.startsWith(TailCue.ASK_PREFIX) }
+    val notices = notifications.filter {
+        !it.id.startsWith(TailCue.ASK_PREFIX) && it.type in NOTICED_TYPES
+    }
+    val questions = notifications.filter {
+        !it.id.startsWith(TailCue.ASK_PREFIX) && it.type !in NOTICED_TYPES
+    }
+    return listOf(
+        NotificationSection(SectionKind.QUESTION, "Needs an answer", TailSurfaces.Amber, questions),
+        NotificationSection(SectionKind.NOTICE, "Notices", TailSurfaces.Blue, notices),
+        NotificationSection(SectionKind.CUE, "TailCue warnings", TailSurfaces.Purple, cue)
+    ).filter { it.items.isNotEmpty() }
+}
+
+/** Types that only need acknowledging (their Yes is a no-op). */
+private val NOTICED_TYPES = setOf(
+    HabitNotification.TYPE_INFO,
+    HabitNotification.TYPE_MISSED,
+    HabitNotification.TYPE_DEADLINE
+)
+
+/**
+ * A card that sits on top of a section well: steel gradient lit at the top,
+ * a lit top edge and shadowed bottom edge, and a tint of the section accent.
+ */
+@Composable
+private fun Modifier.raisedCard(accent: Color, shape: Shape = RoundedCornerShape(12.dp)): Modifier {
+    val body = accent.copy(alpha = 0.06f).compositeOver(Color(0xFF232328))
+    val lit = accent.copy(alpha = 0.13f).compositeOver(Color(0xFF34343C))
+    return this
+        .shadow(4.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = 0.5f))
+        .background(Brush.verticalGradient(listOf(lit, body)), shape)
+        .border(
+            1.dp,
+            Brush.verticalGradient(
+                listOf(accent.copy(alpha = 0.55f), Color(0xFF0A0A0C), Color(0xFF4A4A54))
+            ),
+            shape
+        )
+        .drawWithContent {
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    listOf(accent.copy(alpha = 0f), accent.copy(alpha = 0.7f), accent.copy(alpha = 0f))
+                ),
+                topLeft = Offset(size.width * 0.1f, 0f),
+                size = Size(size.width * 0.8f, 1.5.dp.toPx())
+            )
+            drawContent()
+        }
+}
+
+/**
+ * Raised pill button. Light comes from the top, so the fill is brighter at
+ * the top edge and the top border is lit; the text sits on the front face.
+ */
+@Composable
+private fun Modifier.pillButton(accent: Color): Modifier {
+    val shape = RoundedCornerShape(8.dp)
+    return this
+        .shadow(
+            3.dp,
+            shape,
+            clip = false,
+            ambientColor = Color.Black.copy(alpha = 0.5f),
+            spotColor = Color.Black.copy(alpha = 0.5f)
+        )
+        .background(
+            Brush.verticalGradient(listOf(accent.copy(alpha = 0.42f), accent.copy(alpha = 0.16f))),
+            shape
+        )
+        .border(
+            1.dp,
+            Brush.verticalGradient(listOf(accent.copy(alpha = 0.75f), accent.copy(alpha = 0.25f))),
+            shape
+        )
+}
+
+/** Icon badge on a card: a small raised tile in the type's accent. */
+@Composable
+private fun TypeBadge(emoji: String, accent: Color) {
+    Box(
+        modifier = Modifier
+            .tailChip(accent, RoundedCornerShape(8.dp))
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(emoji, fontSize = 13.sp)
     }
 }
 
@@ -147,12 +298,13 @@ private fun NotificationAskRow(
         )
     }
     val isMovie = ask.type == HabitNotification.TYPE_MOVIE
-    val emoji = when (ask.type) {
-        HabitNotification.TYPE_MOVIE -> "🎬"
-        HabitNotification.TYPE_INFO -> "⚠️"
-        HabitNotification.TYPE_MISSED -> "⏰"
-        HabitNotification.TYPE_DEADLINE -> "⏳"
-        else -> "❓"
+    val isNotice = ask.type in NOTICED_TYPES
+    val (emoji, accent) = when (ask.type) {
+        HabitNotification.TYPE_MOVIE -> "🎬" to TailSurfaces.Amber
+        HabitNotification.TYPE_INFO -> "⚠️" to TailSurfaces.Blue
+        HabitNotification.TYPE_MISSED -> "⏰" to TailSurfaces.Red
+        HabitNotification.TYPE_DEADLINE -> "⏳" to TailSurfaces.Gold
+        else -> "❓" to TailSurfaces.Green
     }
     val timeLabel = try {
         ASK_TIME_FMT.format(Instant.ofEpochMilli(ask.createdAtMillis).atZone(ZoneId.systemDefault()))
@@ -162,69 +314,73 @@ private fun NotificationAskRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xFF2A2A2E), RoundedCornerShape(10.dp))
-            .border(1.dp, Color(0xFF444444), RoundedCornerShape(10.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .raisedCard(accent)
+            .padding(horizontal = 12.dp, vertical = 12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            TypeBadge(emoji = emoji, accent = accent)
+            Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "$emoji ${ask.title}",
-                color = Color(0xFFFFD700),
+                text = ask.title,
+                color = TailSurfaces.TextPrimary,
                 fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f)
             )
             Text(
                 text = timeLabel,
-                color = Color(0xFF777777),
+                color = TailSurfaces.TextFaint,
                 fontSize = 10.sp
             )
         }
+        Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = ask.question,
-            color = Color(0xFFAAAAAA),
-            fontSize = 12.sp
+            color = TailSurfaces.TextSecondary,
+            fontSize = 12.sp,
+            modifier = Modifier.padding(start = 2.dp)
         )
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(10.dp))
         // Editable length (movie asks only).
         if (isMovie) {
             MovieMinutesWheelRow(
                 minutes = movieMinutes,
                 onMinutesChange = { movieMinutes = it }
             )
+            Spacer(modifier = Modifier.height(10.dp))
         }
 
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (ask.type == HabitNotification.TYPE_INFO) {
+            if (isNotice) {
                 // Informational — acknowledging removes it everywhere; the
                 // answer value itself is a no-op for this type.
                 Box(
                     modifier = Modifier
-                        .background(Color(0xFF1B5E20), RoundedCornerShape(6.dp))
+                        .pillButton(TailSurfaces.Blue)
                         .clickable { onAnswer(ask, true, null) }
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .padding(horizontal = 18.dp, vertical = 7.dp)
                 ) {
-                    Text("✓ OK", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("✓ OK", color = TailSurfaces.Blue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             } else {
                 Box(
                     modifier = Modifier
-                        .background(Color(0xFF1B5E20), RoundedCornerShape(6.dp))
+                        .pillButton(TailSurfaces.Green)
                         .clickable { onAnswer(ask, true, if (isMovie) movieMinutes else null) }
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .padding(horizontal = 18.dp, vertical = 7.dp)
                 ) {
-                    Text("✓ Yes", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("✓ Yes", color = TailSurfaces.Green, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
                 Box(
                     modifier = Modifier
-                        .background(Color(0xFF5A1A1A), RoundedCornerShape(6.dp))
+                        .pillButton(TailSurfaces.Red)
                         .clickable { onAnswer(ask, false, null) }
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .padding(horizontal = 18.dp, vertical = 7.dp)
                 ) {
-                    Text("✗ No", color = Color(0xFFFF8888), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("✗ No", color = TailSurfaces.Red, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             }
             Spacer(modifier = Modifier.width(4.dp))
@@ -234,7 +390,7 @@ private fun NotificationAskRow(
                 // notification's tap action).
                 Text(
                     text = "${ask.habitName} ›",
-                    color = Color(0xFF66CCFF),
+                    color = TailSurfaces.Blue,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.clickable { onOpenAppStats() }
@@ -242,7 +398,7 @@ private fun NotificationAskRow(
             } else {
                 Text(
                     text = ask.habitName,
-                    color = Color(0xFF666666),
+                    color = TailSurfaces.TextFaint,
                     fontSize = 10.sp
                 )
             }
@@ -309,49 +465,56 @@ private fun CueWarningRow(ask: HabitNotification) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xFF2A2438), RoundedCornerShape(10.dp))
-            .border(1.dp, Color(0xFF5A4A80), RoundedCornerShape(10.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .raisedCard(TailSurfaces.Purple)
+            .padding(horizontal = 12.dp, vertical = 12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            TypeBadge(emoji = "🔔", accent = TailSurfaces.Purple)
+            Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "🔔 ${ask.title}",
-                color = Color(0xFFD8B4FE),
+                text = ask.title,
+                color = TailSurfaces.Purple,
                 fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f)
             )
-            Text(text = timeLabel, color = Color(0xFF777777), fontSize = 10.sp)
+            Text(text = timeLabel, color = TailSurfaces.TextFaint, fontSize = 10.sp)
         }
-        Text(text = ask.question, color = Color(0xFFAAAAAA), fontSize = 12.sp)
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = ask.question,
+            color = TailSurfaces.TextSecondary,
+            fontSize = 12.sp,
+            modifier = Modifier.padding(start = 2.dp)
+        )
         if (advice.isNotBlank() && !ask.question.contains(advice)) {
             Text(
                 text = "💡 $advice",
                 color = Color(0xFF9CDCB0),
                 fontSize = 12.sp,
-                modifier = Modifier.padding(top = 4.dp)
+                modifier = Modifier.padding(top = 4.dp, start = 2.dp)
             )
         }
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(10.dp))
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .background(Color(0xFF1B5E20), RoundedCornerShape(6.dp))
+                    .pillButton(TailSurfaces.Green)
                     .clickable(enabled = !busy) { noteFor = 1; noteText = "" }
-                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .padding(horizontal = 16.dp, vertical = 7.dp)
             ) { Text("👍", color = Color.White, fontSize = 12.sp) }
             Box(
                 modifier = Modifier
-                    .background(Color(0xFF5A1A1A), RoundedCornerShape(6.dp))
+                    .pillButton(TailSurfaces.Red)
                     .clickable(enabled = !busy) { noteFor = -1; noteText = "" }
-                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .padding(horizontal = 16.dp, vertical = 7.dp)
             ) { Text("👎", color = Color.White, fontSize = 12.sp) }
             Box(
                 modifier = Modifier
-                    .background(Color(0xFF333338), RoundedCornerShape(6.dp))
+                    .pillButton(TailSurfaces.Purple)
                     .clickable(enabled = !busy) {
                         busy = true
                         scope.launch {
@@ -359,8 +522,8 @@ private fun CueWarningRow(ask: HabitNotification) {
                             busy = false
                         }
                     }
-                    .padding(horizontal = 14.dp, vertical = 4.dp)
-            ) { Text("✓", color = Color(0xFFBBBBBB), fontSize = 12.sp) }
+                    .padding(horizontal = 16.dp, vertical = 7.dp)
+            ) { Text("✓", color = TailSurfaces.Purple, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
             Spacer(modifier = Modifier.width(4.dp))
             Text(text = "TailCue · feedback improves future warnings", color = Color(0xFF666666), fontSize = 9.sp)
         }

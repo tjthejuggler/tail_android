@@ -244,7 +244,8 @@ class EndpointTest(unittest.TestCase):
                                  "/api/v1/dev/jobs/{job_id}/delete",
                                  "/api/v1/dev/jobs/{job_id}",
                                  "/api/v1/dev/jobs/{job_id}/approve",
-                                 "/api/v1/dev/jobs/{job_id}/approve"])
+                                 "/api/v1/dev/jobs/{job_id}/approve",
+                                 "/api/v1/dev/jobs/{job_id}/commit"])
         route = next(r for r in self.bs.app.routes if r.path == "/api/v1/dev/opencode")
         self.assertEqual(route.status_code, 202)
 

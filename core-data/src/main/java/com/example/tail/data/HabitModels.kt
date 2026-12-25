@@ -1942,6 +1942,16 @@ data class AppSettings(
     val widgetPersistentTimerHabits: Set<String> = emptySet(),
 
     /**
+     * Habits with the "Auto Start" sub-option of Use Widget enabled. When
+     * the trigger app comes to the foreground and no timer is running for
+     * its habits yet, the first of these habits has its bubble timer
+     * started automatically (no tap needed). Skipped while the app's
+     * full-screen menu would prompt anyway, and for the Chess app.
+     * Only meaningful for habits in [widgetTriggerHabits].
+     */
+    val widgetAutoStartHabits: Set<String> = emptySet(),
+
+    /**
      * Trigger APP package names with the "Multi-Timer" sub-option of the
      * Use Widget feature enabled. When on, the bubble/full-screen menus over
      * that app offer an extra group entry: starting it arms ALL habits

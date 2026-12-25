@@ -968,6 +968,7 @@ class BackupManager(
         settingsRepo.saveWidgetTriggerApps(s.widgetTriggerApps)
         settingsRepo.saveWidgetTimerMinutesPrimary(s.widgetTimerMinutesPrimary.toSet())
         settingsRepo.saveWidgetPersistentTimerHabits(s.widgetPersistentTimerHabits.toSet())
+        settingsRepo.saveWidgetAutoStartHabits(s.widgetAutoStartHabits.toSet())
         settingsRepo.saveChessReadinessEnabled(s.chessReadinessEnabled)
         settingsRepo.saveChessReadinessApp(s.chessReadinessApp)
         settingsRepo.saveGdriveAutoEnabled(s.gdriveAutoEnabled)
@@ -1425,6 +1426,7 @@ class BackupManager(
         widgetTriggerApps = s.widgetTriggerApps,
         widgetTimerMinutesPrimary = s.widgetTimerMinutesPrimary.toList(),
         widgetPersistentTimerHabits = s.widgetPersistentTimerHabits.toList(),
+        widgetAutoStartHabits = s.widgetAutoStartHabits.toList(),
         chessReadinessEnabled = s.chessReadinessEnabled,
         chessReadinessApp = s.chessReadinessApp,
         gdriveAutoEnabled = s.gdriveAutoEnabled,

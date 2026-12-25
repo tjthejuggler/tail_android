@@ -16,6 +16,7 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -26,6 +27,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -788,6 +790,25 @@ internal fun Modifier.ghostGlassSquares(
                                     dstOffset = IntOffset(dstX, dstY),
                                     dstSize = IntSize(dstW, dstH),
                                     alpha = alpha
+                                )
+                            }
+                            // Hairline outline around the ghost square — the
+                            // fainter twin of the habit squares' edge. It
+                            // fades from top to bottom with a slight sideways
+                            // tilt, and thins out with the tile's own
+                            // visibility so deep tiles keep nothing extra.
+                            val edgeK = (alpha * 3f).coerceIn(0f, 1f)
+                            if (edgeK > 0.02f) {
+                                val ex = (right - left) * 0.12f
+                                drawPath(
+                                    path = clipPath,
+                                    brush = Brush.linearGradient(
+                                        0f to Color(0xFFB4BBC6).copy(alpha = 0.13f * edgeK),
+                                        1f to Color(0xFFB4BBC6).copy(alpha = 0.035f * edgeK),
+                                        start = Offset(left + ex, minOf(p0y, p1y)),
+                                        end = Offset(right - ex, maxOf(p0y, p1y))
+                                    ),
+                                    style = Stroke(width = 1.dp.toPx())
                                 )
                             }
                         }

@@ -46,12 +46,14 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.PlatformTextStyle
@@ -301,6 +303,32 @@ fun HabitButton(
         else -> Modifier
     }
 
+    // Hairline edge in the square's own colour — the unbordered tiers only
+    // (the vivid tier borders take over from phase 3 on, and the mode
+    // borders below always win). Lighter than the body, brightest at the top
+    // and nearly gone at the bottom, with the gradient tilted slightly so it
+    // runs a touch corner to corner rather than straight down.
+    val edgeMod = if (habitStyle.borderColor == null && habitStyle.outerBorderColor == null) {
+        val edgeColor = lerp(bgColor, Color.White, 0.42f)
+        Modifier.drawWithContent {
+            val w = 0.75.dp.toPx()
+            val inset = w / 2f
+            drawRoundRect(
+                brush = Brush.linearGradient(
+                    0f to edgeColor.copy(alpha = 0.55f),
+                    1f to edgeColor.copy(alpha = 0.10f),
+                    start = Offset(size.width * 0.14f, 0f),
+                    end = Offset(size.width * 0.86f, size.height)
+                ),
+                topLeft = Offset(inset, inset),
+                size = Size(size.width - w, size.height - w),
+                cornerRadius = CornerRadius((6.dp.toPx() - inset).coerceAtLeast(0f)),
+                style = Stroke(width = w)
+            )
+            drawContent()
+        }
+    } else Modifier
+
     // Mode-specific borders — these take visual priority over the tier border
     val modeBorderMod = when {
         // Search highlight pulse takes top priority so the target is always visible
@@ -380,6 +408,7 @@ fun HabitButton(
             .background(effectiveBgColor)
             .then(metallicMod)
             .then(shimmerMod)
+            .then(edgeMod)
             .then(tierBorderMod)
             .then(modeBorderMod)
             .combinedClickable(
@@ -688,6 +717,25 @@ fun AppLinkButton(
     } else Modifier
 
 
+    // Same hairline edge as the habit squares, in the app link's own tint.
+    val edgeMod = Modifier.drawWithContent {
+        val w = 0.75.dp.toPx()
+        val inset = w / 2f
+        drawRoundRect(
+            brush = Brush.linearGradient(
+                0f to Color(0xFF66CCFF).copy(alpha = 0.30f),
+                1f to Color(0xFF66CCFF).copy(alpha = 0.06f),
+                start = Offset(size.width * 0.14f, 0f),
+                end = Offset(size.width * 0.86f, size.height)
+            ),
+            topLeft = Offset(inset, inset),
+            size = Size(size.width - w, size.height - w),
+            cornerRadius = CornerRadius((6.dp.toPx() - inset).coerceAtLeast(0f)),
+            style = Stroke(width = w)
+        )
+        drawContent()
+    }
+
     Box(
         modifier = modifier
             .aspectRatio(1f)
@@ -695,6 +743,7 @@ fun AppLinkButton(
             .clip(shape)
             .background(bgColor)
             .then(shimmerMod)
+            .then(edgeMod)
             .then(modeBorderMod)
             .combinedClickable(
                 onClick = onClick,

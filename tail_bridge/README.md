@@ -343,7 +343,7 @@ All endpoints require the `X-App-Auth` header (except `/health`).
 | GET | `/api/v1/dev/jobs/latest?project=tail` | Newest job's state (404 when there is none) |
 | GET | `/api/v1/dev/jobs?project=tail&limit=50` | A project's jobs as a JSON array, newest first; replies are brief (280 chars) here, whole on the job page |
 | GET | `/api/v1/dev/jobs/{job_id}` | One job whole: `queued` (with `position`), `running` (with `progress`), `done` / `failed` / `cancelled` (with `reply` / `error`), plus its `notes[]` and the exact `prompt` |
-| POST | `/api/v1/dev/jobs/{job_id}/followup` | `{text, request_id, app_package?, app_version?}` → `202`. To a queued job: merged as a note before it starts. To a running or finished job: a **new job** with `parent_id` that continues the session |
+| POST | `/api/v1/dev/jobs/{job_id}/followup` | `{text, request_id, app_package?, app_version?, images?}` → `202`. To a queued job: merged as a note before it starts. To a running or finished job: a **new job** with `parent_id` that continues the session |
 | POST | `/api/v1/dev/jobs/{job_id}/cancel` | Asks the running agent to stop; work already written stays as it left it |
 | GET | `/api/v1/dev/projects` | `{bridge_reason?, projects[{name, directory, packages, application_ids, available, reason, active}], candidates[{name, directory, application_ids, git}]}` — the registry, and the Gradle projects nothing is linked to yet |
 | POST | `/api/v1/dev/projects/link` | `{package, project}` or `{package, directory}` → links a phone app to a registered project, or registers a candidate and links it |
@@ -394,7 +394,13 @@ Env knobs: `STOCKFISH_PATH`, `CHESS_ANALYSIS_DB`, `CHESS_ANALYSIS_THREADS`
 
 ## Dev Popup → OpenCode Jobs (`dev_jobs.py`)
 
-*Updated 2026-12-22T12:35Z — projects, follow-ups, the Build agent, deny
+*Updated 2026-12-25 (evening) — jobs commit themselves when they end and a
+follow-up amends that commit (`dev_autocommit.py`); installs the phone
+missed are made once it is back (`dev_deploy.py`); the bridge restarts
+itself when asked and idle (`bridge_restart.py`). Earlier the same day — pictures on a note or follow-up (`images` in a note
+and in a follow-up's body: `[{name, data: base64 JPEG/PNG/GIF/WebP}]`, at
+most 6; saved under `job-images/<id>/` beside the job store and named in
+the prompt, `dev_job_prompt.image_block`). 2026-12-22T12:35Z — projects, follow-ups, the Build agent, deny
 rules, snapshots; 2026-12-23 — delete with revert, jobs in a project without
 git, and approving a job (commit + push through OpenCode); 2026-12-24 — the
 phone's deny rules, and dev jobs on the server. See the phone-side entries
@@ -422,7 +428,9 @@ other apps:
   run, so a bridge started from inside an OpenCode session cannot confuse it.
 - **Projects** (`dev_projects.py`). Which laptop project builds which phone
   app lives in `~/.config/tail_bridge/dev_projects.json`
-  (`{"name": {"dir": "…", "done": "…", "packages": ["com.example.x"]}}`;
+  (`{"name": {"dir": "…", "packages": ["com.example.x"]}}`, with an
+  optional `done` of the project's own — one on the default is stored
+  without it, so an edit to the default reaches it too;
   hand edits are picked up live, a damaged file is moved to `.json.damaged`;
   an optional `track`, `"origin/main"`, marks a clone that follows a branch
   of its remote — a server's project, see **Dev jobs on the server** below).
@@ -430,8 +438,10 @@ other apps:
   `~/AndroidStudioProjects` and `~/Projects`, `applicationId` read as a hint)
   are offered as candidates for an app with no project yet, and linked from
   the phone. A project's "definition of done" travels in the prompt;
-  the default is Android-generic with `./gradlew installDebug` last, and the
-  prompt names the app and build on the phone (`Context: App on the phone: …`).
+  the default is Android-generic with `./gradlew installDebug` last — and,
+  when the phone is not on adb or the install drops, `assembleDebug` and the
+  hand-off to `dev_deploy.py` instead of a retry loop — and the prompt names
+  the app and build on the phone (`Context: App on the phone: …`).
 - **The agent is `build` on `zai-coding-plan/glm-5.4-low`** (`DEV_AGENT`,
   `DEV_MODEL`) — the interactive agents are untouched, because the rules
   ride in the job's own `OPENCODE_CONFIG_CONTENT` (top level and under
@@ -460,8 +470,73 @@ other apps:
   project without `.git` is no refusal: the job runs without a snapshot
   (`snapshot: null`), is told so in its prompt, and cannot be approved
   from the phone.
+- **A finished job commits its own work; nothing is pushed**
+  (`dev_autocommit.py`, 2026-12-25). When a job ends `done`, the bridge
+  files a commit job for it — nobody taps Approve. It is the approval's
+  machinery with the staging that is already proven: exactly the paths that
+  differ from the pre-job snapshot *and* from `HEAD` are staged, the user's
+  own uncommitted work is left alone, and an agent run (`build`, without
+  `--auto`) writes the message in the repository's own style and commits
+  (`COMMIT_ONLY_RULES`: reading and `git commit`; a push is refused).
+  **Nothing is pushed** — the commit stays on the machine until the user
+  pushes it. A commit job is short and goes ahead of the other jobs waiting
+  on its project, so the next one starts on a committed tree. A job that
+  changed no file files nothing (`auto_commit: {state: "nothing"}` on the
+  job); a reason it could not be filed is kept there too, for the phone to
+  show.
+- **A follow-up amends that commit.** When the follow-up's run ends, its
+  changes are folded into the commit of the round before it — as if the
+  follow-up had been part of the job from the start (`AMEND_RULES`:
+  reading and `git commit --amend` with a message; `--no-edit`, an editor,
+  `-a` and a push are refused). Only while that is safe: the commit is
+  still the branch's tip *and* on no remote (`dev_approve.on_remote`).
+  Otherwise the follow-up gets a commit of its own — a commit that reached
+  a remote, or that something else was made on top of, is never rewritten.
+  Whether a commit was made, amended, added to or replaced is git's answer
+  (`dev_approve.relation`: the tips' parents and ancestry — a count of
+  commits cannot tell an amend from a new commit, both are "one
+  different"). The jobs covered carry `approved = {job, at, sha, amended}`.
+  Off with `DEV_AUTO_COMMIT=0`; Approve on the phone then commits and
+  pushes as before.
+- **Installs the phone missed, made once it is back** (`dev_deploy.py`,
+  2026-12-25). A job's last step is `./gradlew installDebug`, and it needs
+  the phone on adb. A phone that left the network mid-job left the work
+  finished on the laptop and missing on the phone, with nothing keeping
+  track. Now: (1) the job hands the install over —
+  `python3 tail_bridge/dev_deploy.py queue <project>` — instead of
+  retrying in a loop (the definition of done tells it to); (2) whether or
+  not a job asked, every registered Android project is compared with the
+  phone itself: the newest source file (`src/`, the Gradle files) against
+  the app's `lastUpdateTime` from `dumpsys package`, in the phone's time
+  zone, with a 2-minute tolerance for the two clocks. Source newer than the
+  installed build is a change the phone never got, and it is queued. The
+  deployer thread (started from the app's lifespan) looks every 15 s, runs
+  one `installDebug` at a time, never on a project with a job queued or
+  running, spends no attempt while the phone is away, and gives up on a
+  build after 3 failed tries (the reason kept; a new edit to the source
+  tries again). An app that is not installed on the phone at all is never
+  added by it. The queue is `~/.config/tail_bridge/dev_deploys.json`;
+  `dev_deploy.py status` shows it and which apps are behind their source;
+  `forget <project>` takes one out. `DEV_DEPLOY_DRIFT=0` switches the check
+  off, leaving the queue. Failures are a desktop notification; everything
+  is a `dev_deploy` line in the dashboard.
+- **Restarting the bridge** (`bridge_restart.py`, 2026-12-25). Bridge code
+  a job changed is not live until the bridge restarts, and a restart kills
+  the job doing the restarting — so an agent twice wrote a throwaway
+  watcher into `/tmp`. Now `python3 tail_bridge/bridge_restart.py restart
+  "why"` writes `~/.config/tail_bridge/restart_requested`, and the bridge
+  acts on it itself: once no job is queued or running, and no install is
+  under way, and it stays that way for 10 s, it removes the file and sends
+  itself SIGTERM; the tail-supervisor starts it again 10 s later on the new
+  code. A request older than the bridge's current start was already served
+  and is removed; one that never became due in 24 h is dropped. `status`
+  says whether one is pending and whether the running bridge is behind its
+  code. The job prompt tells the agent to use this rather than a script of
+  its own.
 - **Approve → commit + push, through OpenCode** (`dev_approve.py`, and
-  `COMMIT_RULES` in `dev_job_runner.py`). Approving a finished job on the
+  `COMMIT_RULES` in `dev_job_runner.py`) — still what a tap on Approve
+  does; with a job committing itself as it ends, it is reached only for
+  work whose own commit job failed. Approving a finished job on the
   phone files a job of kind `commit` under it (`parent_id`). It speaks for
   every not-yet-approved job of the project that has a snapshot: the
   bridge stages exactly the paths that differ from the oldest of their
@@ -549,7 +624,10 @@ other apps:
   (registry, discovery, links), `dev_job_runner.py` (spawns `opencode run`,
   folds its NDJSON events), `dev_snapshot.py`, `dev_store.py` + `dev_jobs.py`
   (store, worker, validation), `dev_job_notify.py`, `dev_approve.py` (the
-  git side of an approval), `dev_host.py` (what a server's clone needs:
+  git side of a commit: staging, and git's answer afterwards),
+  `dev_autocommit.py` (a job's own commit job, and a follow-up's amend),
+  `dev_deploy.py` (the installs the phone missed), `bridge_restart.py` (the
+  bridge restarting itself), `dev_host.py` (what a server's clone needs:
   forward before a job, the phone attached, a commit landed); thirteen thin
   routes in `bridge_server.py`.
   Tests:

@@ -56,7 +56,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import android.content.res.Configuration
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -216,7 +218,8 @@ private fun requiredAnimMs(distancePx: Float, mapWidthPx: Float): Long {
 fun MapScreen(
     viewModel: HabitViewModel,
     onNavigateBack: () -> Unit,
-    onNavigateToStats: () -> Unit = {}
+    onNavigateToStats: () -> Unit = {},
+    enteredByRotation: Boolean = false
 ) {
     // ── Force landscape + immersive while this screen is visible ────────────
     //
@@ -256,7 +259,17 @@ fun MapScreen(
         window?.let {
             it.attributes = it.attributes.apply { windowAnimations = 0 }
         }
-        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        // Button entry: pinned to landscape however the phone is held. Entry
+        // by ROTATING the phone on the grid: follow the sensor (the phone is
+        // already sideways), so turning back to portrait really changes the
+        // configuration and the effect below pops the map (returning to the
+        // grid that was showing). previousOrientation is the grid's own
+        // UNSPECIFIED, so the dispose() restore below is a no-op for it.
+        activity?.requestedOrientation = if (enteredByRotation) {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        }
 
         // ── Immersive mode: hide status bar, navigation bar, and clock ──
         val insetsController = window?.let { WindowInsetsControllerCompat(it, it.decorView) }
@@ -285,11 +298,46 @@ fun MapScreen(
 
     // Wrap back navigation so we always sync the selected date to the grid
     // before popping the back stack. Also intercept the system back gesture.
-    val handleBack: () -> Unit = {
+    // ONE exit per map. The map stays composed for the pop's exit transition,
+    // and its dispose() restores the sensor orientation — so a phone that is
+    // physically portrait rotates the window WHILE the map is still on screen.
+    // That made the rotate-to-leave effect below fire a second popBackStack
+    // after a back press, which popped the GRID too and left a blank app
+    // (2026-12-24). Any trigger after the first is ignored.
+    var leaving by remember { mutableStateOf(false) }
+    val handleBack: () -> Unit = leave@{
+        if (leaving) return@leave
+        leaving = true
         viewModel.navigateToDate(viewModel.selectedDate.value)
         onNavigateBack()
     }
     BackHandler(onBack = handleBack)
+
+    // Rotate-to-leave: only for a map that was opened by rotating the phone
+    // to landscape. That map follows the SENSOR (no orientation lock), so
+    // turning back to portrait really changes the configuration and this
+    // leaves the same way a back press does. SENSOR_LANDSCAPE would NOT do:
+    // it pins the screen to landscape however the phone is held.
+    // Not on the very first frame (the landscape we entered with), and never
+    // for button entry.
+    val isPortrait = LocalConfiguration.current.orientation ==
+        Configuration.ORIENTATION_PORTRAIT
+    var mapHasDrawn by remember { mutableStateOf(false) }
+    LaunchedEffect(enteredByRotation, isPortrait) {
+        if (!enteredByRotation) return@LaunchedEffect
+        if (!mapHasDrawn) {
+            mapHasDrawn = true
+            return@LaunchedEffect
+        }
+        if (isPortrait) handleBack()
+    }
+    // Leaving by rotation: don't draw a portrait map under the pop.
+    if (enteredByRotation && mapHasDrawn && isPortrait) {
+        // Leaving by rotation: plain black (as the map is) instead of a
+        // portrait map, and never the window's light background.
+        Box(Modifier.background(Color.Black).fillMaxSize(1f))
+        return
+    }
 
     val selectedDate by viewModel.selectedDate.collectAsState()
     val settings by viewModel.settings.collectAsState()

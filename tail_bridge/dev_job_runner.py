@@ -135,6 +135,14 @@ COMMIT_RULES = [
     {"action": "shell", "resource": "git diff*", "effect": "allow"},
     {"action": "shell", "resource": "git log*", "effect": "allow"},
     {"action": "shell", "resource": "git show*", "effect": "allow"},
+    # A pipe is checked command by command (measured 2026-12-25: `git diff
+    # --cached -- x | head -20` was refused with only the rules above, and so
+    # was every other `git … | <reader>`), and a commit run that is refused a
+    # read stops without committing. These three only read what they are
+    # given, so a long diff or log can be cut down to what is readable.
+    {"action": "shell", "resource": "head*", "effect": "allow"},
+    {"action": "shell", "resource": "tail*", "effect": "allow"},
+    {"action": "shell", "resource": "wc*", "effect": "allow"},
     {"action": "shell", "resource": "git commit*", "effect": "allow"},
     # `-a` and `--amend` would bring in, or rewrite, what is not the approved work
     {"action": "shell", "resource": "git commit *--amend*", "effect": "deny"},
@@ -175,6 +183,26 @@ COMMIT_RULES = [
 # refused there like any other command the rules do not allow.
 COMMIT_ONLY_RULES = [rule for rule in COMMIT_RULES
                      if not (rule["action"] == "shell" and rule["resource"] == "git push*")]
+
+# The rules of the run that amends a local commit with a follow-up's work
+# (dev_autocommit.py): the commit-only list with plain `git commit` taken
+# out and `git commit --amend` put in. The message is this run's to write,
+# so the forms that keep the old one, or would open an editor, stay
+# refused; and so do the ones above that would bring in what is not the
+# job's work. Nothing is pushed: a commit on a remote is never rewritten.
+AMEND_RULES = [rule for rule in COMMIT_ONLY_RULES
+               if not (rule["action"] == "shell" and rule["resource"] == "git commit*")] + [
+    {"action": "shell", "resource": "git commit --amend*", "effect": "allow"},
+    {"action": "shell", "resource": "git commit --amend *--no-edit*", "effect": "deny"},
+    {"action": "shell", "resource": "git commit --amend *--edit*", "effect": "deny"},
+    {"action": "shell", "resource": "git commit --amend * -e*", "effect": "deny"},
+    {"action": "shell", "resource": "git commit --amend *--allow-empty*", "effect": "deny"},
+    {"action": "shell", "resource": "git commit --amend *--reset-author*", "effect": "deny"},
+    {"action": "shell", "resource": "git commit --amend * -a*", "effect": "deny"},
+    {"action": "shell", "resource": "git commit --amend * --all*", "effect": "deny"},
+    {"action": "shell", "resource": "git commit --amend *--all*", "effect": "deny"},
+    {"action": "shell", "resource": "git commit --amend *$*", "effect": "deny"},
+]
 
 def run_config(agent: str = AGENT, rules: Optional[list] = None) -> str:
     """The run's permission rules as ``OPENCODE_CONFIG_CONTENT``.

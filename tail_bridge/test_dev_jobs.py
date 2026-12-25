@@ -120,6 +120,15 @@ class JobStoreTest(unittest.TestCase):
         waiting = self._job(store)
         self.assertEqual(waiting["position"], 1)
 
+    def test_another_projects_running_job_holds_nothing_up(self):
+        store = JobStore(self.path)
+        self._job(store, RUNNING, title="the long one")
+        other = store.create("wags", "elsewhere", [{"noteText": "x", "noteType": "BUG"}], {}, "PROMPT")
+        self.assertEqual(other["position"], 0)           # nothing of wags is ahead of it
+        picked = store.next_queued({"tail"})            # tail is busy: wags is taken all the same
+        self.assertEqual(picked["id"], other["id"])
+        self.assertEqual(store.next_queued({"tail", "wags"}), None)
+
     def test_begin_starts_a_queued_job_and_refuses_one_that_was_cancelled(self):
         store = JobStore(self.path)
         cancelled = self._job(store)

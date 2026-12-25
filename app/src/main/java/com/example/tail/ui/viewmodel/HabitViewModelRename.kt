@@ -60,6 +60,7 @@ internal suspend fun saveRenamedSettings(repo: SettingsRepository, s: AppSetting
     repo.saveMinutesEnabledHabits(s.minutesEnabledHabits)
     repo.saveWidgetTimerMinutesPrimary(s.widgetTimerMinutesPrimary)
     repo.saveWidgetPersistentTimerHabits(s.widgetPersistentTimerHabits)
+    repo.saveWidgetAutoStartHabits(s.widgetAutoStartHabits)
     repo.saveHabitTimerHabits(s.habitTimerHabits)
     repo.saveHabitCountdownHabits(s.habitCountdownHabits)
     repo.saveVoiceTriggerHabits(s.voiceTriggerHabits)

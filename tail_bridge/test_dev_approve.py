@@ -386,6 +386,7 @@ class CommitRulesTest(unittest.TestCase):
     def test_the_only_shell_commands_allowed_are_reading_git_commit_and_push(self):
         self.assertEqual([r["resource"] for r in self.shell() if r["effect"] == "allow"],
                          ["git status*", "git diff*", "git log*", "git show*",
+                          "head*", "tail*", "wc*",                 # what a pipe may end in
                           "git commit*", "git push*"])
 
     def test_the_commit_forms_that_exceed_the_staged_work_follow_the_allow(self):
@@ -409,6 +410,18 @@ class CommitRulesTest(unittest.TestCase):
                     "git push *--delete*", "git push *--mirror*", "git push *--prune*"):
             self.assertIn(cmd, refused)
 
+    def test_a_pipe_may_end_in_a_reader_and_in_nothing_else(self):
+        """A pipe is checked command by command (measured 2026-12-25): with
+        only `git diff*` allowed, `git diff --cached -- x | head -20` was
+        refused, and a commit run stopped over it. The readers that only
+        show what they are given are allowed; `cat` and `grep` are not, so
+        they stay refused after a pipe (measured)."""
+        allowed = [r["resource"] for r in self.shell() if r["effect"] == "allow"]
+        for reader in ("head*", "tail*", "wc*"):
+            self.assertIn(reader, allowed)
+        for other in ("cat*", "grep*", "less*", "sh*", "bash*", "xargs*"):
+            self.assertNotIn(other, allowed)
+
     def test_a_run_that_only_commits_is_offered_no_push(self):
         """The same rules where the bridge pushes (a checkout that follows a
         branch — dev_host.land): the one push allowed taken out, so `git push`
@@ -416,7 +429,7 @@ class CommitRulesTest(unittest.TestCase):
         import dev_job_runner
         only = dev_job_runner.COMMIT_ONLY_RULES
         self.assertEqual([r["resource"] for r in only if r["action"] == "shell" and r["effect"] == "allow"],
-                         ["git status*", "git diff*", "git log*", "git show*", "git commit*"])
+                         ["git status*", "git diff*", "git log*", "git show*", "head*", "tail*", "wc*", "git commit*"])
         self.assertEqual(only, [r for r in self.rules if r["resource"] != "git push*"])
 
     def test_normal_jobs_never_commit(self):

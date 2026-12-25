@@ -370,6 +370,9 @@ private val KEY_WIDGET_TIMER_MINUTES_PRIMARY = stringSetPreferencesKey("widget_t
 // Habits with the "Persistent Timer" sub-option of Use Widget enabled —
 // their bubble timer keeps running across app switches / screen-off.
 private val KEY_WIDGET_PERSISTENT_TIMER_HABITS = stringSetPreferencesKey("widget_persistent_timer_habits")
+// Habits with the "Auto Start" sub-option of Use Widget enabled — their
+// bubble timer starts by itself the moment the trigger app is opened.
+private val KEY_WIDGET_AUTO_START_HABITS = stringSetPreferencesKey("widget_auto_start_habits")
 // Habits with the per-habit "Habit Stopwatch" (tap → floating bubble that
 // counts up) enabled. Legacy key name: the feature was called "Habit Timer"
 // when the key was introduced — kept for data compatibility.
@@ -1414,6 +1417,7 @@ class SettingsRepository(private val context: Context) {
             widgetTriggerApps = decodeFileUriMap(prefs[KEY_WIDGET_TRIGGER_APPS] ?: ""),
             widgetTimerMinutesPrimary = prefs[KEY_WIDGET_TIMER_MINUTES_PRIMARY] ?: emptySet(),
             widgetPersistentTimerHabits = prefs[KEY_WIDGET_PERSISTENT_TIMER_HABITS] ?: emptySet(),
+            widgetAutoStartHabits = prefs[KEY_WIDGET_AUTO_START_HABITS] ?: emptySet(),
             habitTimerHabits = prefs[KEY_HABIT_TIMER_HABITS] ?: emptySet(),
             habitCountdownHabits = prefs[KEY_HABIT_COUNTDOWN_HABITS] ?: emptySet(),
             habitCountdownSeconds = decodeIntMap(prefs[KEY_HABIT_COUNTDOWN_SECONDS] ?: ""),
@@ -2508,6 +2512,16 @@ class SettingsRepository(private val context: Context) {
      */
     suspend fun saveWidgetPersistentTimerHabits(habits: Set<String>) {
         context.dataStore.edit { prefs -> prefs[KEY_WIDGET_PERSISTENT_TIMER_HABITS] = habits }
+    }
+
+    /**
+     * Saves the set of habits with the "Auto Start" sub-option of the Use
+     * Widget feature enabled. Opening the trigger app starts the habit's
+     * bubble timer without a tap. Only meaningful for habits in
+     * [AppSettings.widgetTriggerHabits].
+     */
+    suspend fun saveWidgetAutoStartHabits(habits: Set<String>) {
+        context.dataStore.edit { prefs -> prefs[KEY_WIDGET_AUTO_START_HABITS] = habits }
     }
 
     /** Saves the set of habits with the minutes value explicitly enabled. */

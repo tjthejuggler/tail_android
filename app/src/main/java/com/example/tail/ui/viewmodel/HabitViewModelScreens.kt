@@ -1159,12 +1159,15 @@ fun HabitViewModel.toggleWidgetTrigger(habitName: String) {
         // Disabling the widget feature also drops the persistent-timer
         // sub-option — it is meaningless without a trigger app.
         var newPersistent = _settings.value.widgetPersistentTimerHabits
+        // Same for the auto-start sub-option.
+        var newAutoStart = _settings.value.widgetAutoStartHabits
 
         if (habitName in current) {
             // Disabling — remove from both sets
             newHabits = current - habitName
             newApps = _settings.value.widgetTriggerApps - habitName
             newPersistent = newPersistent - habitName
+            newAutoStart = newAutoStart - habitName
         } else {
             // Enabling — add to habits set
             newHabits = current + habitName
@@ -1175,6 +1178,9 @@ fun HabitViewModel.toggleWidgetTrigger(habitName: String) {
         settingsRepo.saveWidgetTriggerApps(newApps)
         if (newPersistent != _settings.value.widgetPersistentTimerHabits) {
             settingsRepo.saveWidgetPersistentTimerHabits(newPersistent)
+        }
+        if (newAutoStart != _settings.value.widgetAutoStartHabits) {
+            settingsRepo.saveWidgetAutoStartHabits(newAutoStart)
         }
         // Connecting a habit to the phone bubble timer forces minutes ON
         // — the bubble timer feeds the habit's `minutes:` slot.
@@ -1189,10 +1195,27 @@ fun HabitViewModel.toggleWidgetTrigger(habitName: String) {
             widgetTriggerHabits = newHabits,
             widgetTriggerApps = newApps,
             widgetPersistentTimerHabits = newPersistent,
+            widgetAutoStartHabits = newAutoStart,
             minutesEnabledHabits = minutes
         )
 
         updateWidgetTriggerService()
+    }
+}
+
+/**
+ * Toggles the "Auto Start" sub-option of the Use Widget feature for
+ * [habitName]. When enabled, the habit's bubble timer starts by itself each
+ * time the trigger app is opened (unless one of the app's timers is already
+ * running) — no tap on the bubble needed. The bubble service reads the set
+ * from DataStore when it opens, so no monitor refresh is required.
+ */
+fun HabitViewModel.toggleWidgetAutoStart(habitName: String) {
+    viewModelScope.launch {
+        val current = _settings.value.widgetAutoStartHabits
+        val newAutoStart = if (habitName in current) current - habitName else current + habitName
+        settingsRepo.saveWidgetAutoStartHabits(newAutoStart)
+        _settings.value = _settings.value.copy(widgetAutoStartHabits = newAutoStart)
     }
 }
 
